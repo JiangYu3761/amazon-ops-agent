@@ -94,6 +94,15 @@ class CompetitorStatusTests(unittest.TestCase):
         self.assertEqual(inaccessible['targets'][0]['state'], 'missing')
         self.assertEqual(inaccessible['targets'][0]['slots'], [])
 
+    def test_server_wait_spanning_a_slot_is_not_overdue(self):
+        self.observe(1, 'failed', age=9)
+        deadline = self.conn.execute("""
+            UPDATE competitor_targets SET next_due_at=now()-interval '5 hours',
+                retry_at=now()+interval '1 hour' WHERE id=%s RETURNING retry_at""", (self.target,)).fetchone()['retry_at']
+        target = self.report()['targets'][0]
+        self.assertEqual(target['state'], 'failed')
+        self.assertEqual(target['next_attempt_at'], deadline)
+
     def test_command_returns_parseable_json_without_dsn_on_connection_failure(self):
         args = [sys.executable, str(SCRIPT), '--product-id',str(self.product),'--marketplace','US',
                 '--postal-code','10001','--keyword',self.keyword]

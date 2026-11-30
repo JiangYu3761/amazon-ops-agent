@@ -6,7 +6,6 @@ from unittest.mock import Mock, patch
 
 import httpx
 
-from app.competitor_collector import CollectionError, _open
 from app.competitor_tls import _forward, system_tls
 
 
@@ -54,16 +53,17 @@ class SystemTlsTests(unittest.TestCase):
             self.assertFalse(any(x["urlPattern"].startswith(("https://*", "http:")) for x in patterns))
         session.detach.assert_called_once()
 
-    def test_denial_in_http_body_is_not_retried(self):
-        page = Mock()
-        response = page.goto.return_value
-        response.status = 503
-        response.body.return_value = b"<!-- To discuss automated access to Amazon data please contact support. --><html>Sorry</html>"
-        with self.assertRaises(CollectionError) as caught:
-            _open(page, "https://www.amazon.com/s?k=test", "www.amazon.com")
-        self.assertEqual(caught.exception.code, "challenge")
-        self.assertFalse(caught.exception.retryable)
-        page.goto.assert_called_once()
+    def test_unavailable_response_forwards_retry_after_and_original_body(self):
+        body = b"<title>Sorry! Something went wrong!</title>"
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(503, headers={"Retry-After": "1200"}, content=body)
+        )
+        request = {"url": "https://www.amazon.com/s?k=test", "method": "GET", "headers": {}}
+        with httpx.Client(transport=transport) as client:
+            reply = _forward(client, request)
+        self.assertEqual(reply["responseCode"], 503)
+        self.assertIn({"name": "retry-after", "value": "1200"}, reply["responseHeaders"])
+        self.assertEqual(base64.b64decode(reply["body"]), body)
 
 
 if __name__ == "__main__":

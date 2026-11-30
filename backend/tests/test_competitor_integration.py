@@ -321,3 +321,62 @@ class CompetitorIntegrationTests(unittest.TestCase):
         self.assertEqual(recovered['total_runs'], 2)
         self.assertEqual(recovered['runs'][0]['status'], 'success')
         self.assertEqual(recovered['total_changes'], 0)
+
+    def test_retry_after_controls_same_slot_retries_and_future_cadence(self):
+        from app.competitor_collector import CollectionError
+        from app.competitor_worker import claim_target, execute_target
+
+        self.subscribe(0)
+        # Start from the specified retry count in the slot; all HTTP errors are fixtures.
+        cases = [
+            (0, True, 37, 1),    # A longer server delay wins over the first 5 minutes.
+            (1, True, 2, 2),     # A short header cannot shorten the second 15-minute delay.
+            (0, True, 305, 0),   # Deferred past the next slot.
+            (2, True, 420, 0),   # Exhausted retry budget.
+            (0, False, 20, 0),   # Denial must not trigger a same-slot retry.
+            (0, False, 610, 0),  # Denial also defers future slots.
+        ]
+        for previous_attempt, retryable, minutes, next_attempt in cases:
+            with self.subTest(previous_attempt=previous_attempt, retryable=retryable, minutes=minutes):
+                with self.db() as conn:
+                    conn.execute("""UPDATE competitor_targets SET next_due_at=now(),retry_at=NULL,attempt=%s
+                                    WHERE value=%s""", (previous_attempt, self.asin))
+                job = claim_target()
+                due = job['next_due_at']
+                deadline = job['claimed_at'] + timedelta(minutes=minutes)
+                error = CollectionError('fixture', retryable=retryable, retry_after_at=deadline)
+                self.assertTrue(execute_target(job, collector=Mock(side_effect=error)))
+                with self.db() as conn:
+                    target = conn.execute('SELECT * FROM competitor_targets WHERE id=%s', (job['id'],)).fetchone()
+                    run = conn.execute("""SELECT * FROM competitor_runs WHERE target_id=%s AND scheduled_at=%s""",
+                                       (job['id'], due)).fetchone()
+                self.assertEqual(target['attempt'], next_attempt)
+                if next_attempt:
+                    fallback = run['observed_at'] + timedelta(minutes=5 if next_attempt == 1 else 15)
+                    self.assertEqual(target['retry_at'], max(deadline, fallback))
+                    self.assertEqual(target['next_due_at'], due)
+                else:
+                    regular = due + timedelta(hours=4)
+                    self.assertEqual(target['next_due_at'], regular)
+                    self.assertEqual(target['retry_at'], deadline if deadline > regular else None)
+                self.assertIsNone(claim_target())
+
+    def test_pausing_in_flight_cannot_reset_a_long_server_deadline(self):
+        from app.competitor_collector import CollectionError
+        from app.competitor_worker import claim_target, execute_target
+
+        self.subscribe(0)
+        target, = self.dashboard(0)['targets']
+        path = self.path(0, 'targets/' + target['id'])
+        job = claim_target()
+        client = self.clients['member']
+        self.assertEqual(client.patch(path, json={'active': False}).status_code, 200)
+        deadline = job['claimed_at'] + timedelta(hours=9)
+        denial = CollectionError('fixture denial', retryable=False, retry_after_at=deadline)
+        self.assertTrue(execute_target(job, collector=Mock(side_effect=denial)))
+        self.assertEqual(client.patch(path, json={'active': True}).status_code, 200)
+        self.assertEqual(datetime.fromisoformat(self.dashboard(0)['targets'][0]['next_run_at']), deadline)
+        # Even when the normal four-hour slot is due, the persisted server gate blocks claiming.
+        with self.db() as conn:
+            conn.execute('UPDATE competitor_targets SET next_due_at=now() WHERE id=%s', (job['id'],))
+        self.assertIsNone(claim_target())

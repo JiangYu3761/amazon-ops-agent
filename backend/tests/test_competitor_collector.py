@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
@@ -6,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import TimeoutError as BrowserTimeout
 
 from app.competitor_collector import (
-    CollectionError, _collect_pages, _confirmed, _currency, _location_matches, _price, _product, _search_page, collect,
+    CollectionError, _collect_pages, _confirmed, _currency, _location_matches, _open, _price, _product, _retry_after, _search_page, collect,
 )
 
 
@@ -127,20 +128,55 @@ class CollectorTests(unittest.TestCase):
                         self.assertEqual(run['data']['results'][-1]['organic_rank'], depth)
                         self.assertEqual(run['data']['results'][-2]['sponsored_rank'], depth)
 
-    def test_direct_query_503_stops_at_target_and_records_stage(self):
-        page = Mock()
-        page.goto.return_value.status = 503
-        page.goto.return_value.body.return_value = b"<!-- automated access --> <main>Unavailable</main>"
-        with patch("app.competitor_collector._apply_postal") as postal, self.assertRaises(CollectionError) as failure:
-            _collect_pages(page, "US", "keyword", "mixing bowl", "10001", 17)
-        error = failure.exception
+    def test_direct_query_records_http_status_reason_and_retry_after(self):
         target = "https://www.amazon.com/s?k=mixing+bowl&page=1"
-        page.goto.assert_called_once_with(target, wait_until="domcontentloaded", timeout=35000)
-        postal.assert_not_called()
-        self.assertFalse(error.retryable)
-        self.assertEqual((error.code, error.http_status), ("challenge", 503))
-        self.assertEqual(error.partial_evidence["completed_pages"], 0)
-        self.assertIn("搜索第 1 页 · 打开目标页（HTTP 503）", str(error))
+        gate = "页面要求人机验证"
+        retry_date = "Sun, 01 Dec 2030 16:00:00 GMT"
+        expected = datetime(2030, 12, 1, 16, tzinfo=timezone.utc)
+        for status, visible_gate, code, retryable in (
+            (503, None, "service_unavailable", True), (429, None, "rate_limited", True),
+            (503, gate, "challenge", False), (429, gate, "challenge", False),
+        ):
+            with self.subTest(status=status, gate=visible_gate):
+                page = Mock(url=target)
+                response = page.goto.return_value
+                response.status = status
+                response.headers = {"retry-after": retry_date}
+                page.evaluate.return_value = visible_gate
+                with patch("app.competitor_collector._apply_postal") as postal, self.assertRaises(CollectionError) as failure:
+                    _collect_pages(page, "US", "keyword", "mixing bowl", "10001", 17)
+                error = failure.exception
+                page.goto.assert_called_once_with(target, wait_until="domcontentloaded", timeout=35000)
+                postal.assert_not_called()
+                self.assertEqual((error.retryable, error.code, error.http_status), (retryable, code, status))
+                self.assertEqual(error.retry_after_at, expected)
+                self.assertEqual(error.partial_evidence["reason_code"], code)
+                self.assertEqual(error.partial_evidence["retry_after_at"], expected.isoformat())
+                self.assertEqual(error.partial_evidence["completed_pages"], 0)
+                detail = visible_gate or ("站点限制请求频率" if status == 429 else "站点服务暂时不可用")
+                self.assertEqual(str(error), f"搜索第 1 页 · 打开目标页（HTTP {status}）：{detail}")
+
+    def test_retry_after_seconds_http_dates_and_invalid_headers(self):
+        now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+        self.assertEqual(_retry_after(" 3600 ", now), now + timedelta(hours=1))
+        self.assertEqual(_retry_after("0", now), now)
+        expected = datetime(1994, 11, 6, 8, 49, 37, tzinfo=timezone.utc)
+        for header in ("Sun, 06 Nov 1994 08:49:37 GMT", "Sunday, 06-Nov-94 08:49:37 GMT", "Sun Nov  6 08:49:37 1994"):
+            self.assertEqual(_retry_after(header, now), expected)
+        for value in (None, "", "NaN", "-1", "1.5", "+5", "１２", "1,10", "tomorrow", "9" * 128, "9" * 10000,
+                      "Sun, 77 Nov 1994 08:49:37 GMT", "Sun, 06 Nov 1994 08:49:37 GMT ignored"):
+            self.assertIsNone(_retry_after(value, now))
+
+    def test_response_on_other_host_cannot_set_retry_policy(self):
+        for origin in ("https://example.org/", "http://www.amazon.com/", "https://www.amazon.com:444/"):
+            page = Mock(url=origin)
+            response = page.goto.return_value
+            response.status = 503
+            response.headers = {"retry-after": "7200"}
+            with self.assertRaises(CollectionError) as error:
+                _open(page, "https://www.amazon.com/s?k=bowls", "www.amazon.com")
+            self.assertEqual(error.exception.code, "page_mismatch")
+            self.assertIsNone(error.exception.retry_after_at)
 
     def test_direct_target_only_reloaded_when_postal_needs_setting(self):
         url = "https://www.amazon.com/dp/" + FIRST

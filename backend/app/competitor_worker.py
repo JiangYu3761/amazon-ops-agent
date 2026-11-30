@@ -102,7 +102,7 @@ def _watched_asins(conn, product_id, market):
     return [row['asin'].upper() for row in rows]
 
 
-def _publish(conn, job, snapshot, error, retryable):
+def _publish(conn, job, snapshot, error, retryable, retry_after_at):
     from psycopg.types.json import Jsonb
 
     target = conn.execute("""SELECT * FROM competitor_targets WHERE id=%s AND lease_token=%s
@@ -117,7 +117,9 @@ def _publish(conn, job, snapshot, error, retryable):
     attempt = target['attempt'] + 1
     due = target['next_due_at']
     next_due = due + CADENCE
-    retry_at = None
+    # The cadence stays anchored to the original slot. A server deadline can also
+    # defer a regular slot, including after the final retry or an access denial.
+    retry_at = retry_after_at if retry_after_at and retry_after_at > next_due else None
     attempt_for_next = 0
     if subscriptions:
         run = conn.execute("""
@@ -128,6 +130,8 @@ def _publish(conn, job, snapshot, error, retryable):
              Jsonb(snapshot['evidence']) if snapshot else None)).fetchone()
         if retryable and attempt <= 2:
             retry = run['observed_at'] + timedelta(minutes=5 if attempt == 1 else 15)
+            if retry_after_at is not None:
+                retry = max(retry, retry_after_at)
             if retry < next_due:
                 next_due, retry_at, attempt_for_next = due, retry, attempt
         for subscription in subscriptions:
@@ -158,7 +162,7 @@ def _publish(conn, job, snapshot, error, retryable):
 
 def execute_target(job, collector=None):
     from .db import connection
-    snapshot, error, retryable = None, None, False
+    snapshot, error, retryable, retry_after_at = None, None, False, None
     try:
         from .competitor_collector import CollectionError, collect
     except ImportError:
@@ -168,7 +172,7 @@ def execute_target(job, collector=None):
             snapshot = (collector or collect)(job['marketplace'], job['kind'], job['value'],
                                                job['postal_code'], job['max_pages'])
         except CollectionError as exc:
-            error, retryable = str(exc), exc.retryable
+            error, retryable, retry_after_at = str(exc), exc.retryable, exc.retry_after_at
             if exc.partial_evidence is not None:
                 snapshot = {'evidence': exc.partial_evidence}
         except Exception as exc:
@@ -176,7 +180,7 @@ def execute_target(job, collector=None):
             error = '采集失败，请查看采集服务状态。'
             logger.warning('Competitor collection failed (%s)', type(exc).__name__)
     with connection() as conn:
-        return _publish(conn, job, snapshot, error, retryable)
+        return _publish(conn, job, snapshot, error, retryable, retry_after_at)
 
 
 class CompetitorWorker:

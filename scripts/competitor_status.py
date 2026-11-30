@@ -63,7 +63,7 @@ def read_report(conn, product_id, marketplace, postal_code, depth, keywords, slo
     rows = conn.execute("""
         SELECT t.id,t.value,s.id AS subscription_id,s.enabled,t.next_due_at,t.retry_at,
                COALESCE(t.lease_expires_at>now(),false) AS collecting,
-               s.enabled AND t.next_due_at<now()-interval '4 hours' AS missed_cadence,
+               s.enabled AND COALESCE(t.retry_at,t.next_due_at)<now()-interval '4 hours' AS missed_cadence,
                (SELECT max(r.observed_at) FROM competitor_runs r
                 JOIN competitor_subscription_runs sr ON sr.run_id=r.id
                 WHERE sr.subscription_id=s.id AND r.target_id=t.id AND r.status='success') AS last_success_at

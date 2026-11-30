@@ -3,6 +3,8 @@ import re
 import shutil
 import unicodedata
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from lxml import etree, html
@@ -15,13 +17,14 @@ from .competitor_tls import system_tls
 class CollectionError(Exception):
     """A page cannot supply a comparable observation for this collection slot."""
 
-    def __init__(self, message, code="parse_error", retryable=False, partial_evidence=None, http_status=None):
+    def __init__(self, message, code="parse_error", retryable=False, partial_evidence=None, http_status=None, retry_after_at=None):
         super().__init__(message)
         self.public_message = message
         self.code = code
         self.retryable = retryable
         self.partial_evidence = partial_evidence
         self.http_status = http_status
+        self.retry_after_at = retry_after_at
 
 
 LOCALES = {"US": "en-US", "CA": "en-CA", "UK": "en-GB", "DE": "de-DE", "JP": "ja-JP"}
@@ -87,17 +90,19 @@ def _page_gate(page):
     # A challenge can return a valid 200 document on the requested URL.
     # Inspect only the published page. There is no click or form submission.
     return page.evaluate("""() => {
-        const captcha = document.querySelector('#captchacharacters, form[action*="validateCaptcha"], input[name="cvf_captcha_input"]');
-        if (captcha) return '页面要求人机验证';
+        const visible = node => node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
+        const captchas = document.querySelectorAll('#captchacharacters, form[action*="validateCaptcha"], input[name="cvf_captcha_input"]');
+        if ([...captchas].some(visible)) return '页面要求人机验证';
         if (document.querySelector('[data-component-type="s-search-result"], #noResultsTitle, #productTitle')) return null;
         const title = document.title.trim().toLowerCase();
         const text = (document.body?.innerText || '').slice(0, 5000).toLowerCase();
-        if (/robot check|captcha|automated access|verify (that )?you are (a )?human|enter the characters you see/.test(title + ' ' + text))
+        if (/robot check|captcha|verify (that )?you are (a )?human|enter the characters you see/.test(title + ' ' + text))
             return '页面显示机器人验证提示';
-        if (/access denied|request blocked|zugriff verweigert/.test(title + ' ' + text))
+        if (/access denied|request blocked|automated (?:access|requests).{0,40}(?:blocked|denied|not permitted)|zugriff verweigert/.test(title + ' ' + text))
             return '页面显示站点拒绝访问提示';
         const buttons = document.querySelectorAll('button, input[type="submit"], a[role="button"], .a-button-text');
         for (const button of buttons) {
+            if (!visible(button)) continue;
             const label = (button.value || button.innerText || '').trim().toLowerCase();
             if (/^(continue shopping|weiter einkaufen|ショッピングを続ける|continuer vos achats)$/.test(label))
                 return '页面显示 Continue shopping 验证提示';
@@ -106,21 +111,55 @@ def _page_gate(page):
     }""")
 
 
+def _retry_after(value, now=None):
+    """Parse Retry-After (an HTTP-date or non-negative seconds) as a UTC instant."""
+    if not isinstance(value, str) or len(value) > 128:
+        return None
+    value = value.strip()
+    now = now or datetime.now(timezone.utc)
+    try:
+        if re.fullmatch(r"[0-9]+", value):
+            return now + timedelta(seconds=int(value))
+        # HTTP permits its traditional GMT date and two legacy forms. Check
+        # their shape before the more permissive e-mail date parser handles them.
+        if not re.fullmatch(r"(?:[A-Za-z]{3}, [0-9]{2} [A-Za-z]{3} [0-9]{4}|[A-Za-z]+, [0-9]{2}-[A-Za-z]{3}-[0-9]{2})"
+                            r" [0-9]{2}:[0-9]{2}:[0-9]{2} GMT|[A-Za-z]{3} [A-Za-z]{3} [ 0-9][0-9] "
+                            r"[0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}", value):
+            return None
+        date = parsedate_to_datetime(value)
+        return date.astimezone(timezone.utc) if date.tzinfo else date.replace(tzinfo=timezone.utc)
+    except (ValueError, OverflowError, TypeError):
+        return None
+
+
+def _check_http(page, response, message):
+    status = response.status
+    if status < 400:
+        return
+    retry_at = _retry_after(response.headers.get("retry-after")) if status in (429, 503) else None
+    if status == 403:
+        raise CollectionError("站点拒绝当前访问", "challenge", http_status=status)
+    # A boilerplate developer contact in an HTML comment is also present on
+    # Amazon's ordinary error page. Use the rendered gate or an explicit denial.
+    gate = _page_gate(page)
+    if gate:
+        raise CollectionError(gate, "challenge", http_status=status, retry_after_at=retry_at)
+    code, detail = {
+        429: ("rate_limited", "站点限制请求频率"),
+        503: ("service_unavailable", "站点服务暂时不可用"),
+    }.get(status, ("http_error", message))
+    raise CollectionError(detail, code, status == 429 or status >= 500,
+                          http_status=status, retry_after_at=retry_at)
+
+
 def _open(page, url, host):
     response = page.goto(url, wait_until="domcontentloaded", timeout=35000)
-    if response and response.status in (403, 429, 503):
-        # The denial notice may be in a response comment preceding the HTML
-        # document. Chromium's serialized DOM omits that comment on some pages.
-        text = response.body()[:300000].decode("utf-8", errors="replace").casefold()
-        if response.status == 403 or any(msg in text for msg in (
-                "automated access", "robot check", "enterthecharacters", "enter the characters",
-                "validatecaptcha", "automatisierten zugriff")):
-            raise CollectionError("站点拒绝当前访问", "challenge", http_status=response.status)
-    if response is None or response.status >= 400:
-        status = response.status if response else 0
-        raise CollectionError("页面请求失败", "http_error", status >= 500 or status == 429 or not status, http_status=status or None)
-    if urlsplit(page.url).hostname != host:
+    if response is None:
+        raise CollectionError("页面请求无响应", "http_error", True)
+    origin = urlsplit(page.url)
+    if origin.scheme != "https" or origin.netloc.lower() not in {host, host + ":443"}:
         raise CollectionError("页面跳转至其他站点", "page_mismatch", http_status=response.status)
+    _check_http(page, response, "页面请求失败")
     gate = _page_gate(page)
     if gate:
         raise CollectionError(gate, "challenge", http_status=response.status)
@@ -150,8 +189,7 @@ def _apply_postal(page, host, market, postal):
         with page.expect_response(address_change, timeout=12000) as update:
             page.locator("#GLUXZipUpdate input, #GLUXZipUpdate button, #GLUXZipUpdate:visible").last.click()
         response = update.value
-        if response.status >= 400:
-            raise CollectionError("配送地表单提交失败", "location_unverified", http_status=response.status)
+        _check_http(page, response, "配送地表单提交失败")
         accepted = _confirmed(response, host, postal)
     except BrowserTimeout:
         # Layouts can use another form action. The target page must then show
@@ -490,12 +528,13 @@ def collect(marketplace, kind, value, postal_code, max_pages=3):
                     try:
                         return _collect_pages(page, marketplace, kind, value, postal_code, max_pages)
                     except (CollectionError, BrowserError) as exc:
-                        if failures:
+                        if failures and (isinstance(exc, BrowserError) or exc.code == "browser_error"):
                             message, retryable = next(reversed(failures.values()))
                             evidence = getattr(exc, "partial_evidence", None)
                             stage = (evidence or {}).get("stage")
                             raise CollectionError(f"{stage}：{message}" if stage else message, "browser_error",
-                                                  retryable, evidence) from exc
+                                                  retryable, evidence, getattr(exc, "http_status", None),
+                                                  getattr(exc, "retry_after_at", None)) from exc
                         raise
     except BrowserError as exc:
         raise _browser_failure(exc) from exc
@@ -588,6 +627,10 @@ def _collect_pages(page, marketplace, kind, value, postal_code, max_pages=3):
                         failure = CollectionError(gate, "challenge")
             except BrowserError:
                 pass
-        raise CollectionError(f"{prefix}：{failure}", failure.code, failure.retryable, evidence, status) from exc
+        evidence["reason_code"] = failure.code
+        if failure.retry_after_at is not None:
+            evidence["retry_after_at"] = failure.retry_after_at.isoformat()
+        raise CollectionError(f"{prefix}：{failure}", failure.code, failure.retryable, evidence, status,
+                              failure.retry_after_at) from exc
     return {"data": {"results": results, "pages": len(pages), "requested_pages": page_limit,
                      "end_reason": "end_of_results" if more is False else "depth_limit"}, "evidence": {"pages": pages}}
