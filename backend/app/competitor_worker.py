@@ -125,7 +125,7 @@ def _publish(conn, job, snapshot, error, retryable):
             VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING id,observed_at""",
             (job['id'], due, attempt, 'failed' if error else 'success', error,
              None if error else Jsonb(snapshot['data']),
-             None if error else Jsonb(snapshot['evidence']))).fetchone()
+             Jsonb(snapshot['evidence']) if snapshot else None)).fetchone()
         if retryable and attempt <= 2:
             retry = run['observed_at'] + timedelta(minutes=5 if attempt == 1 else 15)
             if retry < next_due:
@@ -165,9 +165,12 @@ def execute_target(job, collector=None):
         error = '采集组件未安装，请检查后端运行环境。'
     else:
         try:
-            snapshot = (collector or collect)(job['marketplace'], job['kind'], job['value'], job['postal_code'])
+            snapshot = (collector or collect)(job['marketplace'], job['kind'], job['value'],
+                                               job['postal_code'], job['max_pages'])
         except CollectionError as exc:
             error, retryable = str(exc), exc.retryable
+            if exc.partial_evidence is not None:
+                snapshot = {'evidence': exc.partial_evidence}
         except Exception as exc:
             # Browser and HTTP errors can contain arbitrary response bodies or local paths.
             error = '采集失败，请查看采集服务状态。'

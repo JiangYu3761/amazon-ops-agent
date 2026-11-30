@@ -1,8 +1,12 @@
 import unittest
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
+
+from playwright.sync_api import TimeoutError as BrowserTimeout
 
 from app.competitor_collector import (
-    CollectionError, _confirmed, _currency, _location_matches, _price, _product, _search_page,
+    CollectionError, _collect_pages, _confirmed, _currency, _location_matches, _price, _product, _search_page, collect,
 )
 
 
@@ -37,7 +41,7 @@ class CollectorTests(unittest.TestCase):
     def test_search_ranks_and_last_page(self):
         markup = card(FIRST, "Bowl", "<span>Gesponsert</span>") + card(FIRST, "Bowl") + card(SECOND, "Cups")
         markup += '<span class="s-pagination-selected">2</span><span class="s-pagination-next s-pagination-disabled">Weiter</span>'
-        rows, evidence, more = _search_page(markup, 2, 5, 2)
+        rows, evidence, more, _ = _search_page(markup, 2, 5, 2)
         self.assertEqual([(r['organic_rank'], r['sponsored_rank']) for r in rows], [(None, 3), (6, None), (7, None)])
         self.assertEqual(rows[2]['position'], 3)
         self.assertTrue(evidence[0]['sponsored'])
@@ -48,7 +52,85 @@ class CollectorTests(unittest.TestCase):
                        card(FIRST, "Bowl") + '<span class="s-pagination-selected">2</span>'):
             with self.subTest(markup=markup), self.assertRaises(CollectionError):
                 _search_page(markup, 1, 0, 0)
-        self.assertEqual(_search_page('<div id="noResultsTitle">No results</div>', 1, 0, 0), ([], [], False))
+        self.assertEqual(_search_page('<div id="noResultsTitle">No results</div>', 1, 0, 0)[:3], ([], [], False))
+
+    def test_rich_public_card_fields_and_clean_evidence(self):
+        content = """
+        <a href="/dp/B000000001/ref=sample?secret=clickid"><img class="s-image" src="https://m.media-amazon.com/images/I/cover.jpg?secret=clickid"></a>
+        <span class="a-price"><span class="a-offscreen">$23.99</span></span>
+        <span class="a-price a-text-price"><span class="a-offscreen">$30.00</span></span>
+        <i class="a-icon-star"><span class="a-icon-alt">4.6 out of 5 stars</span></i>
+        <a href="/product-reviews/B000000001"><span>2,129</span></a>
+        <div class="s-coupon-highlight-color">Save 10%</div><span class="a-badge-text">Best Seller</span>
+        <i aria-label="Amazon Prime"></i><div data-cy="delivery-recipe">Tomorrow</div><span>300+ bought in past month</span>
+        <script>secretJS</script><form><input name="secret-token"></form><!--secret comment-->
+        <span onclick="secretHandler()" data-uid="secret-id">XL</span>"""
+        markup = card(FIRST, "Bowl", content) + '<span class="s-pagination-next s-pagination-disabled">Next</span>'
+        rows, evidence, more, _ = _search_page(markup, 1, 0, 0)
+        row = rows[0]
+        self.assertFalse(more)
+        self.assertEqual((row['price'], row['currency'], row['list_price_text']), ("23.99", "USD", "$30.00"))
+        self.assertEqual((row['review_count'], row['rating']), (2129, 4.6))
+        self.assertEqual((row['coupon'], row['badges'], row['delivery']), ("Save 10%", ["Best Seller"], "Tomorrow"))
+        self.assertEqual(row['bought_past_month'], '300+ bought in past month')
+        self.assertTrue(row['prime'])
+        self.assertEqual(row['url'], 'https://www.amazon.com/dp/' + FIRST)
+        self.assertEqual(row['image'], 'https://m.media-amazon.com/images/I/cover.jpg')
+        self.assertNotIn('secret', evidence[0]['card_html'])
+        self.assertIn('XL', evidence[0]['card_html'])
+
+    def test_other_search_modules_preserve_public_content_outside_ranks(self):
+        body = (f'<div class="s-main-slot">{card(FIRST, "Bowl")}'
+                '<section><a href="/dp/B000000002?session=secret">Brand placement</a><script>secret</script></section>'
+                '</div><span class="s-pagination-next s-pagination-disabled">Next</span>')
+        rows, _, _, evidence = _search_page(body, 1, 0, 0)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(len(evidence['other_result_blocks']), 1)
+        block = evidence['other_result_blocks'][0]
+        self.assertIn("Brand placement", block)
+        self.assertIn("https://www.amazon.com/dp/B000000002", block)
+        self.assertNotIn("secret", block)
+
+    def test_unverified_pagination_is_not_an_early_end(self):
+        for pager in ('<a class="s-pagination-next" href="/s?page=2">next</a>',
+                      '<span class="s-pagination-next">Next</span>', ''):
+            with self.subTest(pager=pager), self.assertRaises(CollectionError):
+                _search_page(card(FIRST, "Bowl") + pager, 3, 2, 0)
+
+    def test_configured_depth_and_partial_evidence(self):
+        def opened(page, url, host):
+            page.url = url
+        for depth, fail_at in ((3, None), (17, None), (17, 17)):
+            with self.subTest(depth=depth, fail_at=fail_at):
+                page = Mock()
+                page.locator.return_value.inner_text.return_value = "New York 10001"
+                def content():
+                    n = int(parse_qs(urlsplit(page.url).query)['page'][0])
+                    if n == fail_at:
+                        raise BrowserTimeout("interrupted")
+                    # Retain the same advertised ASIN in every page, including duplicates.
+                    return (card(FIRST, "Ad", "<span>Sponsored</span>") + card(f"B{n:09}", "Organic") +
+                            f'<a class="s-pagination-next" href="/s?page={n+1}">Next</a>')
+                page.content.side_effect = content
+                with patch("app.competitor_collector._open", side_effect=opened), patch("app.competitor_collector._apply_postal", return_value=False):
+                    if fail_at:
+                        with self.assertRaises(CollectionError) as raised:
+                            _collect_pages(page, "US", "keyword", "bowl", "10001", depth)
+                        ev = raised.exception.partial_evidence
+                        self.assertEqual((ev['completed_pages'], ev['failed_page'], ev['requested_pages']), (16, 17, 17))
+                        self.assertEqual(len(ev['results']), 32)
+                        self.assertIn('card_html', ev['pages'][15]['items'][0])
+                    else:
+                        run = _collect_pages(page, "US", "keyword", "bowl", "10001", depth)
+                        self.assertEqual((run['data']['pages'], run['data']['end_reason']), (depth, 'depth_limit'))
+                        self.assertEqual(len(run['data']['results']), 2 * depth)
+                        self.assertEqual(run['data']['results'][-1]['organic_rank'], depth)
+                        self.assertEqual(run['data']['results'][-2]['sponsored_rank'], depth)
+
+    def test_invalid_depth_is_rejected_before_browser(self):
+        for value in (0, 18, True, "17"):
+            with self.subTest(value=value), self.assertRaises(CollectionError):
+                collect("US", "keyword", "bowl", "10001", value)
 
     def test_price_and_rating_from_localized_product(self):
         product = (f'<span id="productTitle">Bowl</span><input id="ASIN" value="{FIRST}">'

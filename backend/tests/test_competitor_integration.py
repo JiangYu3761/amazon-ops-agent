@@ -10,6 +10,35 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 
+def fixture_search_snapshot(marketplace, kind, keyword, postal_code, max_pages, fail_at=None):
+    """Exercise the production HTML parser with a controlled page for each requested URL."""
+    from urllib.parse import parse_qs
+    from app.competitor_collector import _collect_pages
+
+    page = Mock()
+    page.locator.return_value.inner_text.return_value = 'New York 10001'
+
+    def open_page(_, url, host):
+        page.url = url
+
+    def markup():
+        number = int(parse_qs(urlsplit(page.url).query)['page'][0])
+        if number == fail_at:
+            return '<html></html>'
+        cards = []
+        for position in range(1, 9):
+            asin = f'B0{number:05d}{min(position, 7):03d}'
+            ad = '<span>Sponsored</span>' if position == 8 else ''
+            cards.append(f'<div data-component-type="s-search-result" data-asin="{asin}">'
+                         f'<h2>Test card {number}-{position}</h2>{ad}'
+                         '<span class="a-price"><span class="a-offscreen">$11.99</span></span></div>')
+        return ''.join(cards) + f'<span class="s-pagination-selected">{number}</span>'
+
+    page.content.side_effect = markup
+    with patch('app.competitor_collector._open', side_effect=open_page), patch('app.competitor_collector._apply_postal', return_value=True):
+        return _collect_pages(page, marketplace, kind, keyword, postal_code, max_pages)
+
+
 @unittest.skipUnless(os.getenv('WORKFLOW_INTEGRATION') == '1', 'requires disposable PostgreSQL')
 class CompetitorIntegrationTests(unittest.TestCase):
     @classmethod
@@ -89,7 +118,7 @@ class CompetitorIntegrationTests(unittest.TestCase):
                         evidence={'title': 'Fixture', 'location': '10001', 'price': str(price)})
         collector = Mock(return_value=snapshot)
         self.assertTrue(execute_target(job, collector=collector))
-        collector.assert_called_once_with('US', 'asin', self.asin, '10001')
+        collector.assert_called_once_with('US', 'asin', self.asin, '10001', 1)
 
     def test_product_subscriptions_history_and_idempotent_review_task(self):
         from app.competitor_worker import claim_target
@@ -208,6 +237,59 @@ class CompetitorIntegrationTests(unittest.TestCase):
         movement = next(c for c in mine if c['field'] == 'watched_rank')
         self.assertEqual(movement['before']['organic_rank'], 1)
         self.assertIsNone(movement['after']['organic_rank'])
+
+    def test_three_deep_keywords_keep_every_page_and_separate_shallow_history(self):
+        from app.competitor_worker import claim_target, execute_target
+        keywords = [self.keyword + ' ' + word for word in ('indoor', 'outdoor', 'night')]
+        self.addCleanup(self.remove_keyword_samples, keywords)
+        client = self.clients['member']
+        for depth, terms in [(17, keywords), (3, keywords[:1])]:
+            response = client.post(self.path(0, 'targets'), json={
+                'marketplace': 'US', 'max_pages': depth, 'keywords': terms,
+            })
+            self.assertEqual(response.status_code, 201, response.text)
+            self.assertEqual(response.json()['added'], len(terms))
+        for _ in range(4):
+            self.assertTrue(execute_target(claim_target(), collector=fixture_search_snapshot))
+        self.assertIsNone(claim_target())
+        dashboard = self.dashboard(0)
+        self.assertEqual(dashboard['total_runs'], 4)
+        self.assertEqual(dashboard['total_changes'], 0)
+        observed = {}
+        for run in dashboard['runs']:
+            evidence = client.get(self.path(0, 'runs/' + run['id'])).json()
+            depth = evidence['max_pages']
+            rows, pages = evidence['data']['results'], evidence['evidence']['pages']
+            observed[evidence['value'], depth] = len(rows)
+            self.assertEqual(len(rows), depth * 8)
+            self.assertEqual([p['page'] for p in pages], list(range(1, depth + 1)))
+            self.assertEqual(len(pages[-1]['items']), 8)
+            # Both placements of the same ASIN must survive storage and retrieval.
+            self.assertEqual(rows[-1]['asin'], rows[-2]['asin'])
+            self.assertIsNone(rows[-1]['organic_rank'])
+            self.assertEqual(rows[-2]['organic_rank'], depth * 7)
+            self.assertEqual((rows[-1]['sponsored_rank'], rows[-1]['price'], rows[-1]['currency']),
+                             (depth, '11.99', 'USD'))
+            self.assertIn('Test card', pages[-1]['items'][-1]['card_html'])
+        self.assertEqual(observed, {(k, 17): 136 for k in keywords} | {(keywords[0], 3): 24})
+
+        failing = next(t for t in dashboard['targets'] if t['max_pages'] == 17)
+        with self.db() as conn:
+            conn.execute("""UPDATE competitor_targets SET next_due_at=now()
+                WHERE id=(SELECT target_id FROM competitor_subscriptions WHERE id=%s)""", (failing['id'],))
+        self.assertTrue(execute_target(claim_target(), collector=lambda *args: fixture_search_snapshot(*args, fail_at=4)))
+        rerun = self.dashboard(0)
+        self.assertEqual(rerun['total_changes'], 0)
+        partial = client.get(self.path(0, 'runs/' + rerun['runs'][0]['id'])).json()
+        self.assertEqual(partial['status'], 'failed')
+        self.assertIsNone(partial['data'])
+        self.assertEqual(partial['evidence']['completed_pages'], 3)
+        self.assertEqual(partial['evidence']['failed_page'], 4)
+        self.assertEqual(len(partial['evidence']['results']), 24)
+
+    def remove_keyword_samples(self, keywords):
+        with self.db() as conn:
+            conn.execute("DELETE FROM competitor_targets WHERE value=ANY(%s)", (keywords,))
 
     def test_expired_lease_and_delayed_retry(self):
         from app.competitor_collector import CollectionError

@@ -31,6 +31,7 @@ class Targets(Input):
     keywords: list[str] = Field(default_factory=list, max_length=100)
     asins: list[str] = Field(default_factory=list, max_length=100)
     label: Literal['competitor', 'own', 'watch'] = 'watch'
+    max_pages: Literal[3, 17] = 3
 
 
 class SubscriptionEdit(Input):
@@ -114,12 +115,13 @@ def add_targets(product_id: UUID, body: Targets, actor=Depends(require_user)):
     with connection() as conn:
         product_exists(conn, product_id)
         for kind, value in items:
-            key = (market, kind, value, postal)
-            target = conn.execute('''INSERT INTO competitor_targets(marketplace,kind,value,postal_code)
-                VALUES(%s,%s,%s,%s) ON CONFLICT(marketplace,kind,value,postal_code) DO NOTHING RETURNING id''', key).fetchone()
+            max_pages = body.max_pages if kind == 'keyword' else 1
+            key = (market, kind, value, postal, max_pages)
+            target = conn.execute('''INSERT INTO competitor_targets(marketplace,kind,value,postal_code,max_pages)
+                VALUES(%s,%s,%s,%s,%s) ON CONFLICT(marketplace,kind,value,postal_code,max_pages) DO NOTHING RETURNING id''', key).fetchone()
             if not target:
                 target = conn.execute('''SELECT id FROM competitor_targets
-                    WHERE marketplace=%s AND kind=%s AND value=%s AND postal_code=%s''', key).fetchone()
+                    WHERE marketplace=%s AND kind=%s AND value=%s AND postal_code=%s AND max_pages=%s''', key).fetchone()
             label = body.label if kind == 'asin' else 'watch'
             sub = conn.execute('''INSERT INTO competitor_subscriptions(product_id,target_id,label)
                 VALUES(%s,%s,%s) ON CONFLICT(product_id,target_id) DO NOTHING RETURNING id''',
@@ -127,7 +129,7 @@ def add_targets(product_id: UUID, body: Targets, actor=Depends(require_user)):
             if sub:
                 added += 1
                 audit(conn, actor, 'competitor_subscription', sub['id'], 'subscribed',
-                      dict(kind=kind, marketplace=market, value=value, label=label, postal_code=postal))
+                      dict(kind=kind, marketplace=market, value=value, label=label, postal_code=postal, max_pages=max_pages))
     return {'added': added, 'existing': len(items) - added}
 
 
@@ -149,17 +151,18 @@ def dashboard_data(conn, product_id, days=7, target_id=None, offset=0, review_st
     """Only return observations a product actually subscribed to during collection."""
     filters = {'product': product_id, 'target': target_id, 'days': days, 'limit': PAGE_SIZE, 'offset': offset}
     scope = 's.product_id=%(product)s AND (%(target)s::uuid IS NULL OR s.id=%(target)s)'
-    targets = conn.execute(f'''SELECT s.id,t.kind,t.value,t.marketplace,t.postal_code,s.label,s.enabled AS active,
+    targets = conn.execute(f'''SELECT s.id,t.kind,t.value,t.marketplace,t.postal_code,t.max_pages,s.label,s.enabled AS active,
         latest.status AS last_status, latest.observed_at AS last_run_at, success.observed_at AS last_success_at,
+        success.pages AS last_success_pages,
         CASE WHEN s.enabled THEN COALESCE(t.retry_at,t.next_due_at) END AS next_run_at
         FROM competitor_subscriptions s JOIN competitor_targets t ON t.id=s.target_id
         LEFT JOIN LATERAL (SELECT r.status,r.observed_at FROM competitor_subscription_runs sr
             JOIN competitor_runs r ON r.id=sr.run_id WHERE sr.subscription_id=s.id AND r.target_id=t.id
             ORDER BY r.observed_at DESC,r.id DESC LIMIT 1) latest ON true
-        LEFT JOIN LATERAL (SELECT r.observed_at FROM competitor_subscription_runs sr
+        LEFT JOIN LATERAL (SELECT r.observed_at,r.data->'pages' AS pages FROM competitor_subscription_runs sr
             JOIN competitor_runs r ON r.id=sr.run_id WHERE sr.subscription_id=s.id AND r.target_id=t.id AND r.status='success'
             ORDER BY r.observed_at DESC LIMIT 1) success ON true
-        WHERE s.product_id=%(product)s ORDER BY s.enabled DESC,t.marketplace,t.kind,t.value''', filters).fetchall()
+        WHERE s.product_id=%(product)s ORDER BY s.enabled DESC,t.marketplace,t.kind,t.value,t.max_pages''', filters).fetchall()
     run_from = f''' FROM competitor_subscription_runs sr
         JOIN competitor_subscriptions s ON s.id=sr.subscription_id JOIN competitor_targets t ON t.id=s.target_id
         JOIN competitor_runs r ON r.id=sr.run_id
@@ -175,14 +178,14 @@ def dashboard_data(conn, product_id, days=7, target_id=None, offset=0, review_st
         change_from += ' AND c.status=%(review_state)s '
         filters['review_state'] = review_state
     paging = ' LIMIT %(limit)s OFFSET %(offset)s'
-    changes = conn.execute('''SELECT c.id,s.id AS target_id,t.kind,t.value,t.marketplace,t.postal_code,s.label,
+    changes = conn.execute('''SELECT c.id,s.id AS target_id,t.kind,t.value,t.marketplace,t.postal_code,t.max_pages,s.label,
         c.field,c.before_value AS before,c.after_value AS after,CASE WHEN c.field='price' THEN r.data->>'currency' END AS currency,
-        r.observed_at,c.previous_run_id,c.run_id,
+        r.observed_at,r.data->'pages' AS pages,c.previous_run_id,c.run_id,
         jsonb_build_object('status',c.status,'note',c.notes,'owner_id',c.owner_id,'review_on',c.review_at,
           'task_id',c.task_id,'task_status',task.status) AS review''' + change_from +
         'ORDER BY r.observed_at DESC,c.id' + paging, filters).fetchall()
-    runs = conn.execute('''SELECT r.id,s.id AS target_id,t.kind,t.value,t.marketplace,t.postal_code,s.label,
-        r.status,r.error,r.observed_at,r.scheduled_at''' + run_from + 'ORDER BY r.observed_at DESC,r.id' + paging, filters).fetchall()
+    runs = conn.execute('''SELECT r.id,s.id AS target_id,t.kind,t.value,t.marketplace,t.postal_code,t.max_pages,s.label,
+        r.status,r.error,r.observed_at,r.scheduled_at,r.data->'pages' AS pages''' + run_from + 'ORDER BY r.observed_at DESC,r.id' + paging, filters).fetchall()
     worker = conn.execute("""SELECT max(updated_at) AS last_seen_at,
         COALESCE(max(updated_at) > now() - interval '1 minute', false) AS online
         FROM competitor_worker_heartbeat""").fetchone()
@@ -205,13 +208,13 @@ def dashboard(product_id: UUID, days: int = Query(7, ge=1, le=3650), target_id: 
 def trend_data(conn, product_id, target_id, days, asin=None):
     if days not in {7, 30, 90}:
         raise HTTPException(422, '走势支持近 7、30 或 90 天')
-    target = conn.execute('''SELECT s.id AS target_id,t.kind,t.value,t.marketplace,t.postal_code
+    target = conn.execute('''SELECT s.id AS target_id,t.kind,t.value,t.marketplace,t.postal_code,t.max_pages
         FROM competitor_subscriptions s JOIN competitor_targets t ON t.id=s.target_id
         WHERE s.id=%s AND s.product_id=%s''', (target_id, product_id)).fetchone()
     if not target:
         raise HTTPException(404, '监控项不存在')
     common = ''' FROM competitor_subscription_runs sr JOIN competitor_runs r ON r.id=sr.run_id '''
-    fields = 'SELECT r.id,r.scheduled_at,r.observed_at,r.status,'
+    fields = "SELECT r.id,r.scheduled_at,r.observed_at,r.status,r.data->'pages' AS pages,"
     scope = ''' WHERE sr.subscription_id=%(target)s AND r.observed_at >= now() - %(days)s * interval '1 day'
                 ORDER BY r.observed_at,r.id'''
     if target['kind'] == 'asin':
@@ -252,7 +255,7 @@ def trend(product_id: UUID, target_id: UUID, days: int = 7, asin: str | None = N
 def evidence(product_id: UUID, run_id: UUID, actor=Depends(require_user)):
     with connection() as conn:
         result = conn.execute('''SELECT r.id,r.scheduled_at,r.observed_at,r.status,r.data,r.evidence,r.error,
-            t.marketplace,t.postal_code,t.kind,t.value,s.id AS target_id
+            t.marketplace,t.postal_code,t.kind,t.value,t.max_pages,s.id AS target_id
             FROM competitor_runs r JOIN competitor_subscription_runs sr ON sr.run_id=r.id
             JOIN competitor_subscriptions s ON s.id=sr.subscription_id JOIN competitor_targets t ON t.id=r.target_id
             WHERE r.id=%s AND s.product_id=%s''', (run_id, product_id)).fetchone()

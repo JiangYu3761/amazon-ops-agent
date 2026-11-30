@@ -151,3 +151,38 @@ class CompetitorApiTests(unittest.TestCase):
                 self.assertEqual(dashboard_data(conn, product, review_state='due')['total_changes'], 1)
             finally:
                 conn.rollback()
+
+    def test_depth_is_part_of_keyword_identity_and_evidence(self):
+        from contextlib import nullcontext
+        from unittest.mock import patch
+        from pydantic import ValidationError
+        from app.competitor_api import Targets, add_targets, dashboard_data, evidence, trend_data
+        from app.db import connection
+        asin = 'B0' + uuid4().hex[:8].upper()
+        body = dict(marketplace='US', keywords=['depth-' + uuid4().hex], asins=[asin])
+        with self.assertRaises(ValidationError):
+            Targets(**body, max_pages=18)
+        with connection() as conn, patch('app.competitor_api.connection', return_value=nullcontext(conn)):
+            try:
+                user = conn.execute("INSERT INTO app_users(email,display_name) VALUES(%s,'成员') RETURNING id",
+                                    (uuid4().hex + '@example.test',)).fetchone()
+                pid = conn.execute("INSERT INTO products(model,name,marketplace) VALUES(%s,'深度','US') RETURNING id",
+                                   (uuid4().hex,)).fetchone()['id']
+                self.assertEqual(add_targets(pid, Targets(**body), user)['added'], 2)
+                self.assertEqual(add_targets(pid, Targets(**body, max_pages=17), user), {'added': 1, 'existing': 1})
+                self.assertEqual(add_targets(pid, Targets(**body, max_pages=17), user)['existing'], 2)
+                targets = dashboard_data(conn, pid)['targets']
+                self.assertEqual(sorted(row['max_pages'] for row in targets), [1, 3, 17])
+                sid = next(row['id'] for row in targets if row['max_pages'] == 17)
+                rid = conn.execute("""INSERT INTO competitor_runs(target_id,scheduled_at,status,data)
+                    SELECT target_id,now(),'success','{"pages":8,"results":[]}'::jsonb
+                    FROM competitor_subscriptions WHERE id=%s RETURNING id""", (sid,)).fetchone()['id']
+                conn.execute('INSERT INTO competitor_subscription_runs VALUES(%s,%s)', (sid, rid))
+                loaded = dashboard_data(conn, pid)
+                self.assertEqual((loaded['runs'][0]['max_pages'], loaded['runs'][0]['pages']), (17, 8))
+                self.assertEqual(next(t['last_success_pages'] for t in loaded['targets'] if t['id'] == sid), 8)
+                self.assertEqual(evidence(pid, rid, user)['data']['pages'], 8)
+                series = trend_data(conn, pid, sid, 7, asin)
+                self.assertEqual((series['max_pages'], series['points'][0]['pages']), (17, 8))
+            finally:
+                conn.rollback()
