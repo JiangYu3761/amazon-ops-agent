@@ -1,0 +1,68 @@
+{
+  "version": "R2.0.0",
+  "scope": {
+    "site": "US",
+    "profile": "SYNTHETIC-PROFILE",
+    "currency": "USD",
+    "entity": "SYNTHETIC-OBJECT",
+    "grain": "campaign",
+    "purpose": "profit",
+    "ad_product": "SP",
+    "source_ref": "fixture:example_sp_report.json",
+    "source_version": "synthetic-fixture-v1",
+    "business_timezone": "America/Los_Angeles",
+    "basis": "synthetic",
+    "start_date": "2026-11-09",
+    "end_date": "2026-11-15",
+    "as_of_date": "2026-11-30",
+    "complete": true,
+    "interaction": "click",
+    "purchase_scope": "native total attributed orders/sales; purchased SKU unspecified",
+    "window_days": 7,
+    "final_refresh_date": "2026-11-24",
+    "mature": true,
+    "event_unit": "unique_converted_click"
+  },
+  "report_type": "spAdvertisedProduct",
+  "time_unit": "DAILY",
+  "ad_product": "SP",
+  "profile_binding_verified": true,
+  "currency_and_timezone_verified": true,
+  "source_covers_selection": true,
+  "selection": {
+    "campaignId": "10001",
+    "advertisedAsin": "TESTSKU001",
+    "advertisedSku": "DEMO-SKU"
+  },
+  "reference": {
+    "start": "2026-11-02",
+    "end": "2026-11-08"
+  },
+  "current": {
+    "start": "2026-11-09",
+    "end": "2026-11-15"
+  },
+  "report_start": "2026-11-02",
+  "report_end": "2026-11-15",
+  "report_final_refresh_date": "2026-11-24",
+  "sha256": "5885b5d4b5c8ecedbea0c5d2f1fa80249d03f6c8430d9d03fb7fa605630fcbee",
+  "complete_dates": [
+    "2026-11-02",
+    "2026-11-03",
+    "2026-11-04",
+    "2026-11-05",
+    "2026-11-06",
+    "2026-11-07",
+    "2026-11-08",
+    "2026-11-09",
+    "2026-11-10",
+    "2026-11-11",
+    "2026-11-12",
+    "2026-11-13",
+    "2026-11-14",
+    "2026-11-15"
+  ],
+  "certified_zero_dates_for_selection": [],
+  "maturity_confirmed": true,
+  "comparable_reference": true
+}

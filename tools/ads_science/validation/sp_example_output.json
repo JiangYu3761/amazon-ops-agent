@@ -1,0 +1,162 @@
+{
+  "version": "R2.0.0",
+  "basis": "synthetic",
+  "report_sha256": "5885b5d4b5c8ecedbea0c5d2f1fa80249d03f6c8430d9d03fb7fa605630fcbee",
+  "selection": {
+    "campaignId": "10001",
+    "advertisedAsin": "TESTSKU001",
+    "advertisedSku": "DEMO-SKU"
+  },
+  "reference": {
+    "start": "2026-11-02",
+    "end": "2026-11-08",
+    "covered": true,
+    "missing_row_days": [],
+    "unverified_days": [],
+    "source_row_count": 7,
+    "source_rows": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "totals": {
+      "impressions": 7000,
+      "clicks": 700,
+      "cost": 560.0,
+      "purchases7d": 70,
+      "sales7d": 2800.0
+    },
+    "reported_subtotals": {
+      "impressions": {
+        "present_rows": 7,
+        "sum_from_present_rows": 7000
+      },
+      "clicks": {
+        "present_rows": 7,
+        "sum_from_present_rows": 700
+      },
+      "cost": {
+        "present_rows": 7,
+        "sum_from_present_rows": 560.0
+      },
+      "purchases7d": {
+        "present_rows": 7,
+        "sum_from_present_rows": 70
+      },
+      "sales7d": {
+        "present_rows": 7,
+        "sum_from_present_rows": 2800.0
+      }
+    }
+  },
+  "current": {
+    "start": "2026-11-09",
+    "end": "2026-11-15",
+    "covered": true,
+    "missing_row_days": [],
+    "unverified_days": [],
+    "source_row_count": 7,
+    "source_rows": [
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14
+    ],
+    "totals": {
+      "impressions": 7000,
+      "clicks": 700,
+      "cost": 560.0,
+      "purchases7d": 35,
+      "sales7d": 1400.0
+    },
+    "reported_subtotals": {
+      "impressions": {
+        "present_rows": 7,
+        "sum_from_present_rows": 7000
+      },
+      "clicks": {
+        "present_rows": 7,
+        "sum_from_present_rows": 700
+      },
+      "cost": {
+        "present_rows": 7,
+        "sum_from_present_rows": 560.0
+      },
+      "purchases7d": {
+        "present_rows": 7,
+        "sum_from_present_rows": 35
+      },
+      "sales7d": {
+        "present_rows": 7,
+        "sum_from_present_rows": 1400.0
+      }
+    }
+  },
+  "weekday_alignment": true,
+  "coverage_note": "Single native SP product snapshot. Search terms, placements, unique converters, reach and causal lift need independent compatible reports.",
+  "evaluation": {
+    "version": "R2.0.0",
+    "mode": "shadow",
+    "results": [
+      {
+        "version": "R2.0.0",
+        "mode": "shadow",
+        "job_id": "sp-acos-drivers",
+        "method": "acos_drivers",
+        "scope": {
+          "site": "US",
+          "profile": "SYNTHETIC-PROFILE",
+          "currency": "USD",
+          "entity": "10001 / TESTSKU001 / DEMO-SKU",
+          "grain": "campaign_and_advertised_product",
+          "purpose": "profit",
+          "ad_product": "SP",
+          "source_ref": "fixture:example_sp_report.json",
+          "source_version": "synthetic-fixture-v1",
+          "business_timezone": "America/Los_Angeles",
+          "basis": "synthetic",
+          "start_date": "2026-11-09",
+          "end_date": "2026-11-15",
+          "as_of_date": "2026-11-30",
+          "complete": true,
+          "interaction": "click",
+          "purchase_scope": "native total attributed orders/sales; purchased SKU unspecified",
+          "window_days": 7,
+          "final_refresh_date": "2026-11-24",
+          "mature": true,
+          "event_unit": "orders_per_click"
+        },
+        "status": "calculated",
+        "interpretation": "arithmetic_explanation",
+        "values": {
+          "reference": {
+            "acos": 0.2,
+            "cpc": 0.8,
+            "orders_per_click": 0.1,
+            "aov": 40.0
+          },
+          "current": {
+            "acos": 0.4,
+            "cpc": 0.8,
+            "orders_per_click": 0.05,
+            "aov": 40.0
+          },
+          "delta_acos_pp": 20.0,
+          "contributions_pp": {
+            "cpc": 0.0,
+            "orders_per_click": 20.0,
+            "aov": -0.0
+          },
+          "closure_error_pp": 0.0
+        }
+      }
+    ]
+  }
+}

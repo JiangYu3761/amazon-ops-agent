@@ -1,0 +1,145 @@
+[
+  {
+    "id": "cvr_interval",
+    "question": "有几个点击成交，能否作为出价依据？",
+    "applicability": "SP / SB / Display 的点击转化；探索、盈利、防守",
+    "inputs": "同目标、独立且有成熟二元结果的点击数 n、至少转化一次的点击数 k、固定结束日。",
+    "method": "报告 k/n、Wilson 95% 区间、Clopper–Pearson 精确区间及 Jeffreys 平滑均值 (k+0.5)/(n+1)。",
+    "operation": "区间跨越盈利所需转化率时，延长观察；报告样本量和区间宽度。",
+    "limits": "普通 purchases7d 是订单数；多单可来自一次点击。稀有事件下 Wilson 区间可能覆盖不足；同时查看精确区间。",
+    "cadence": "按固定成熟窗",
+    "source": "https://www.itl.nist.gov/div898/handbook/prc/section2/prc241.htm"
+  },
+  {
+    "id": "zero_signal",
+    "question": "一段时间零成交，先查词还是继续积累？",
+    "applicability": "点击归因；探索／盈利定向",
+    "inputs": "可比、独立、成熟、预先可得的历史 h 次点击、y 个转化点击；本期 n 次零转化点击、花费、目标 CPA、事前两条筛选线。",
+    "method": "Jeffreys 更新为 Beta(y+0.5,h−y+0.5)；算未来 n 次都不转化的预测概率；检验历史率区间上下端和花费压力。",
+    "operation": "基准稳定且证据越线时进入词义、匹配与承接复核。敏感时继续观察并注明所需证据。",
+    "limits": "基准来自当前样本、样本变化、归因窗未关或成本门槛缺失时，无法按此筛词。",
+    "cadence": "日巡查，到预定成熟日计算",
+    "source": "https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.betabinom.html"
+  },
+  {
+    "id": "search_family",
+    "question": "同时筛几十个搜索词，哪些下滑值得核查？",
+    "applicability": "提供真实搜索词／同一预定比较组的点击广告",
+    "inputs": "完整预登记词组；每词前后独立且不重叠的成熟点击和转化点击；固定一次检验。",
+    "method": "每个词做单侧 Fisher 精确检验；对整组做 Holm 校正控制家族误报。缺有效样本的词保留原分母及 p=1。",
+    "operation": "列校正后候选、变化百分点和样本；核查语义、独立新窗口及可承接目标。",
+    "limits": "先挑最差词再检验、每日重检同一窗口、重复点击单位都会破坏误报解释。校正会降低检出率。",
+    "cadence": "固定复核日，一次一组",
+    "source": "https://stat.ethz.ch/R-manual/R-devel/library/stats/html/p.adjust.html"
+  },
+  {
+    "id": "weekday_anomaly",
+    "question": "昨天花费或曝光跳变，需要排查哪里？",
+    "applicability": "SP / SB / Display / 可用 DSP；投放交付监控",
+    "inputs": "已完整的单个业务日；同目的、同口径、8–52 周内至少 8 个可比同星期观测；事前最小经营差额。",
+    "method": "用历史中位数和 MAD 算修正 Z 分数，|Z|>3.5 且达到经营差额时提示。",
+    "operation": "检查预算耗尽时间、竞价、促销、库存、报表缺口及时区；在行动表挂复核日。",
+    "limits": "历史全平（MAD=0）单列平坦基准变化，不计算 Z；黑五等事件需要同类型活动或另列。",
+    "cadence": "每日，非完整日只登记",
+    "source": "https://www.itl.nist.gov/div898/handbook/eda/section3/eda35h.htm"
+  },
+  {
+    "id": "acos_drivers",
+    "question": "ACOS 上升来自点击变贵、下单减少，还是客单价变了？",
+    "applicability": "SP / SB / Display；相同点击归因、盈利或承接目的",
+    "inputs": "两个可比成熟期的 clicks、spend、归因 orders、归因 sales；相同购买范围和币种。",
+    "method": "ACOS=CPC÷(每次点击订单数×归因客单价)。用对数平均分解将 ACOS 差额还原成三个可相加的百分点贡献。",
+    "operation": "按最大贡献选择查竞价／广告位、Listing／库存或实际购买组合，再找同期变化。",
+    "limits": "含浏览归因、不同币种和订单范围混用会失真。零值保留原数；无法进行正值乘积分解。",
+    "cadence": "成熟周比较；有重大变化时复算",
+    "source": "https://doi.org/10.1016/j.enpol.2003.10.010"
+  },
+  {
+    "id": "traffic_mix",
+    "question": "各广告位都变好，整体为何下滑？",
+    "applicability": "可核对的广告位、定向或商品分组；转化目的",
+    "inputs": "互斥分组的前后成熟点击和转化点击；独立总体数；比较口径与总数均一致。",
+    "method": "Kitagawa 分解：平均权重×组内转化率变化，平均转化率×流量权重变化。新增及消失分组单列。",
+    "operation": "分别检查单组承接质量和预算／流量迁移；列贡献百分点和加总误差。",
+    "limits": "分组有重叠或总数对不上时停止；同时按价促、竞争和库存辨别可能解释。",
+    "cadence": "成熟周比较",
+    "source": "https://doi.org/10.1080/01621459.1955.10501299"
+  },
+  {
+    "id": "budget_economics",
+    "question": "加一档预算至少需要额外卖几单？",
+    "applicability": "已设贡献利润目标的单活动／SKU；盈利、放量",
+    "inputs": "同币种追加成本、真实购买组合的广告前单位贡献、增量订单上下界、预算余额、扣除基础需求及预留后的库存。",
+    "method": "保本所需新增订单=向上取整(额外花费÷单位贡献)。上下界分别算新增贡献减追加花费，校验库存与预算。",
+    "operation": "给出保本单量、利润区间、可能卡住的库存；收益区间跨零时写出验证条件。",
+    "limits": "只有广告归因订单不能估算增量。用假设订单区间时，结果标为情景，进入预算演算。",
+    "cadence": "每次追加提议及周复盘",
+    "source": "https://openstax.org/books/principles-managerial-accounting/pages/3-2-calculate-a-break-even-point-in-units-and-dollars"
+  },
+  {
+    "id": "portfolio_allocation",
+    "question": "多个活动同时争预算，哪几档组合更值得试？",
+    "applicability": "同站点币种的已批准预算组合；盈利目的",
+    "inputs": "离散预算档、各档增量订单区间、真实单位贡献和库存、同活动互斥、跨活动重叠约束。",
+    "method": "0–1 混合整数规划；最大化给定区间的保守贡献，再以最少花费破同分。按货币最小单位和库存逐项复核。",
+    "operation": "输出候选组合、剩余预算、库存余量和证据来源，保留不加预算选项。",
+    "limits": "增量无法相加且重叠未知、库存不清或求解超时则放弃建议；模型不会推断加价反应曲线。",
+    "cadence": "预算条件有更新时／周度",
+    "source": "https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.milp.html"
+  },
+  {
+    "id": "ntb_cost_drivers",
+    "question": "新客订单成本翻倍，是流量买贵了还是新客占比变了？",
+    "applicability": "可提供原生 NTB 指标的 SB / Display / DSP；拉新",
+    "inputs": "两期同一品牌定义和归因口径的 spend、归因订单、可判别新老客的合格订单、NTB 订单。",
+    "method": "NTB订单成本=归因每单成本÷(合格订单占比×合格订单中新客占比)。按对数平均分解货币差额。",
+    "operation": "判别优先查采购成本、NTB 报表覆盖或实际新客比例；分别列出新客数和各期分母。",
+    "limits": "合格分母缺失时停止。原生新客归因订单是平台口径；随机增量需要对照。",
+    "cadence": "拉新复盘，归因成熟后",
+    "source": "https://advertising.amazon.com/help/GG44RFW942U9F6F5"
+  },
+  {
+    "id": "audience_overlap",
+    "question": "第二路投放额外覆盖了多少人？",
+    "applicability": "平台提供去重触达的 SB / Display / DSP；触达、召回",
+    "inputs": "同人群定义和周期的去重 A、B、A∪B，以及 B 对应增加的媒体成本。",
+    "method": "重叠=A+B−并集，额外去重触达=并集−A；另算每千名额外触达成本。",
+    "operation": "比较扩大覆盖或重复触达的成本；注明人群身份单位。",
+    "limits": "展示次数不能拼成去重人数。仅用覆盖结果无法计算增量购买。",
+    "cadence": "受众报表齐全时／周度",
+    "source": "https://advertising.amazon.com/resources/whats-new/advertiser-level-reach-and-frequency-measurement"
+  },
+  {
+    "id": "randomized_lift",
+    "question": "广告实际带来了多少额外转化，足以覆盖成本吗？",
+    "applicability": "有真实随机分配的可用广告实验；增量、拉新、再营销",
+    "inputs": "两组分配总人数及二元结果，包括未曝光者；预登记指标、最小有效提升、分配方式和成熟期限。",
+    "method": "意向治疗（ITT）两组风险差；Bernoulli 分配检查样本比例异常，固定配额验证人数；用 Newcombe 区间和经营门槛比较。",
+    "operation": "报告绝对提升、区间、最小有效线。小样本或跨线时保留待验证，再与增量贡献和成本合算。",
+    "limits": "投放前后比较缺少随机对照；重复看同一实验、人群串组或以曝光者替换分配者均不适用。",
+    "cadence": "按预先固定的实验终点",
+    "source": "https://www.statsmodels.org/dev/generated/statsmodels.stats.proportion.confint_proportions_2indep.html"
+  },
+  {
+    "id": "forecast_backtest",
+    "question": "新预测在后来的同一批流量上比旧预测准吗？",
+    "applicability": "任意版本的二元转化概率预测；算法复盘",
+    "inputs": "先于评估期锁定的两版概率、训练当时已可用的数据日期、同一批不重叠的成熟二元结果。",
+    "method": "按时间顺序留出；使用逐单位 Brier 均方误差，比较候选减基线，负值表示该留出集预测更准。",
+    "operation": "记录成熟样本数、待成熟组数及分数。看促销／平销差异，结合真实经营结果再决定是否推广。",
+    "limits": "事后填写的概率、重叠/筛选过的窗口和异口径单位不能做此次回测。建议的因果效果另需对照。",
+    "cadence": "预测先冻结，周度成熟后回填",
+    "source": "https://otexts.com/fpp3/tscv.html"
+  },
+  {
+    "id": "sequential_cvr_watch",
+    "question": "每天都看一次，会不会迟早把好广告误判为变差？",
+    "applicability": "可提供去重转化点击的连续监测对象；事先约定转化底线",
+    "inputs": "事前锁定监测对象、开始日及可辩护的经营底线 p₀；逐日完整且互不重复的成熟二元点击；预登记同组监测数。",
+    "method": "把三个事先固定的低转化率相对底线的似然比等权混合，形成 e-process。阈值为同组对象数÷总体 α；累计重算时保留首次越线。",
+    "operation": "每日更新同一条监测。首次越线进入一次核查，记录日期、证据与动作。达标前继续跟进。",
+    "limits": "回看后才选底线、按天重开、漏掉不利天或同一顾客造成强相关时，误报界限不成立。只有订单汇总时不能启用。",
+    "cadence": "已成熟日连续跟进，沿用原监测登记",
+    "source": "https://doi.org/10.1214/23-STS894"
+  }
+]
