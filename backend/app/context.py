@@ -4,7 +4,7 @@ from .deliverable_rules import delivery_catalog,build_delivery_rows
 
 PageId=Literal['dashboard','deliverables','workflow','shop','listing','ads','inventory','calendar','finance','service','compliance','ranking','agent','imports','team','settings']
 Scope=Literal['dashboard','deliverables','workflow','shop','listing','ads','inventory','calendar','finance','service','compliance','ranking','agent','imports','team','settings','global']
-SCOPE_PREFIXES={'@交付清单':'deliverables','@资料':'deliverables','@全局':'global','@驾驶舱':'dashboard','@流程':'workflow','@店铺':'shop','@页面':'listing','@广告':'ads','@库存':'inventory','@活动':'calendar','@利润':'finance','@售后':'service','@合规':'compliance','@排名':'ranking','@建议':'agent','@导入':'imports','@团队':'team'}
+SCOPE_PREFIXES={'@交付清单':'deliverables','@资料':'deliverables','@全局':'global','@驾驶舱':'dashboard','@流程':'workflow','@店铺':'shop','@页面':'listing','@广告':'ads','@库存':'inventory','@备货':'inventory','@活动':'calendar','@利润':'finance','@售后':'service','@合规':'compliance','@排名':'ranking','@建议':'agent','@导入':'imports','@团队':'team'}
 
 
 def resolve_scope(message: str,current_page: PageId)->tuple[Scope,str]:

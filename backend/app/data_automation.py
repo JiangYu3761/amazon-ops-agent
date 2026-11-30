@@ -17,13 +17,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from psycopg.types.json import Jsonb
 
+from .analytics_engine import DEFAULT_POLICIES as DEFAULT_POLICY
+from .batch_planning import BatchInputs, DEFAULT_TIMING
 from .db import connection
 from .workflow_auth import require_admin, require_user
 
 router=APIRouter(prefix='/api')
 ACTIVE=('queued','running','waiting','retry_wait')
-DEFAULT_POLICY={'lead_time_days':None,'safety_days':None,'review_days':7,'moq':1,
-                'pack_size':1,'target_acos':None,'inventory_max_age_days':2}
 ERRORS={
  'credentials_missing':'服务器尚未配置所需 API 凭据',
  'authorization_failed':'平台授权失败，请检查应用、授权范围和账号',
@@ -135,6 +135,10 @@ class PolicyBody(BaseModel):
     review_days:int=Field(default=7,ge=0,le=365)
     moq:int=Field(default=1,ge=1,le=1000000)
     pack_size:int=Field(default=1,ge=1,le=1000000)
+    dispatch_interval_days:int=Field(default=DEFAULT_TIMING['dispatch_interval_days'],ge=1,le=90)
+    ship_to_receipt_days:int=Field(default=DEFAULT_TIMING['ship_to_receipt_days'],ge=0,le=365)
+    normal_listing_days:int=Field(default=DEFAULT_TIMING['normal_listing_days'],ge=0,le=90)
+    slow_listing_days:int=Field(default=DEFAULT_TIMING['slow_listing_days'],ge=0,le=90)
     target_acos:Decimal|None=Field(default=None,ge=0,le=1000)
     inventory_max_age_days:int=Field(default=2,ge=0,le=90)
 
@@ -329,12 +333,79 @@ def set_policy(product_id:UUID,body:PolicyUpdate,actor=Depends(require_admin)):
         old=conn.execute('SELECT * FROM operating_policies WHERE product_id=%s',(product_id,)).fetchone()
         if (old['version'] if old else 0)!=body.expected_version:raise HTTPException(409,'计算配置已被修改，请重新加载')
         policy=_json(body.policy.model_dump());version=body.expected_version+1
+        # Older clients only know the aggregate replenishment policy fields.
+        for key in DEFAULT_TIMING.keys() - body.policy.model_fields_set:
+            if old and key in old['policy']:
+                policy[key] = old['policy'][key]
+        if policy['slow_listing_days'] < policy['normal_listing_days']:
+            raise HTTPException(422, '偏慢上架天数不能小于正常上架天数')
         conn.execute('''INSERT INTO operating_policies(product_id,policy,version,updated_by) VALUES(%s,%s,%s,%s)
             ON CONFLICT(product_id) DO UPDATE SET policy=EXCLUDED.policy,version=EXCLUDED.version,updated_by=EXCLUDED.updated_by,updated_at=now()''',
             (product_id,Jsonb(policy),version,actor['id']))
         conn.execute('INSERT INTO operating_policy_history(product_id,version,policy,actor_id) VALUES(%s,%s,%s,%s)',(product_id,version,Jsonb(policy),actor['id']))
         _audit(conn,actor,'operating_policy',product_id,'updated',before=old,after={'policy':policy,'version':version})
         conn.commit();return {'policy':policy,'version':version}
+
+
+class BatchPlanUpdate(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    expected_version: int = Field(ge=0)
+    inputs: BatchInputs
+
+
+def _check_plan_sku(conn, product, sku):
+    if sku == product['sku']:
+        return
+    found = conn.execute("""SELECT EXISTS(
+        SELECT 1 FROM operating_product_mappings WHERE product_id=%(id)s AND sku=%(sku)s
+        UNION ALL SELECT 1 FROM inventory_snapshots WHERE product_id=%(id)s AND sku=%(sku)s
+        UNION ALL SELECT 1 FROM sales_daily WHERE product_id=%(id)s AND sku=%(sku)s
+        UNION ALL SELECT 1 FROM operating_batch_plans WHERE product_id=%(id)s AND sku=%(sku)s
+        UNION ALL SELECT 1 FROM operating_api_facts WHERE product_id=%(id)s AND payload->>'sku'=%(sku)s
+    ) AS found""", {'id': product['id'], 'sku': sku}).fetchone()['found']
+    if not found:
+        raise HTTPException(422, '此 SKU 未关联当前产品')
+
+
+@router.get('/products/{product_id}/analytics/batch-plan')
+def get_batch_plan(product_id: UUID, sku: str = Query(min_length=1, max_length=200),
+                   actor=Depends(require_user)):
+    with connection() as conn:
+        product = _product(conn, product_id)
+        _check_plan_sku(conn, product, sku)
+        row = conn.execute('SELECT inputs, version FROM operating_batch_plans WHERE product_id=%s AND sku=%s',
+                           (product_id, sku)).fetchone()
+        return row or {'inputs': BatchInputs().model_dump(), 'version': 0}
+
+
+@router.put('/products/{product_id}/analytics/batch-plan')
+def save_batch_plan(product_id: UUID, body: BatchPlanUpdate, sku: str = Query(min_length=1, max_length=200),
+                    actor=Depends(require_admin)):
+    with connection() as conn:
+        product = _product(conn, product_id, lock=True)
+        _check_plan_sku(conn, product, sku)
+        today = now_utc().astimezone(ZoneInfo(product['business_timezone'])).date()
+        try:
+            body.inputs.check_business_date(today)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        old = conn.execute('SELECT inputs, version FROM operating_batch_plans WHERE product_id=%s AND sku=%s',
+                           (product_id, sku)).fetchone()
+        version = old['version'] if old else 0
+        inputs = body.inputs.model_dump(mode='json')
+        if not inputs['first_dispatch']:
+            inputs['first_dispatch'] = old['inputs']['first_dispatch'] if old else today.isoformat()
+        if old and inputs == old['inputs']:
+            return old
+        if body.expected_version != version:
+            raise HTTPException(409, '此 SKU 的计划已被修改，请重新打开后核对')
+        saved = conn.execute("""INSERT INTO operating_batch_plans(product_id,sku,inputs,version,updated_by)
+            VALUES (%s,%s,%s,%s,%s) ON CONFLICT(product_id,sku) DO UPDATE SET
+            inputs=EXCLUDED.inputs,version=EXCLUDED.version,updated_by=EXCLUDED.updated_by,updated_at=now()
+            RETURNING inputs,version""", (product_id, sku, Jsonb(inputs), version + 1, actor['id'])).fetchone()
+        _audit(conn, actor, 'operating_batch_plan', product_id, 'updated', before=old, after={**saved, 'sku': sku})
+        conn.commit()
+        return saved
 
 
 def load_product_analytics(conn,product_id,start_date=None,end_date=None):
@@ -408,9 +479,14 @@ def load_product_analytics(conn,product_id,start_date=None,end_date=None):
           datetime.combine(end+timedelta(days=1),datetime.min.time(),ZoneInfo(product['business_timezone'])))).fetchall()
     sources=[_public_connection(conn,r) for r in conn.execute('''SELECT DISTINCT c.* FROM operating_connections c
          JOIN operating_product_mappings m ON m.connection_id=c.id WHERE m.product_id=%s''',(product_id,)).fetchall()]
+    plans = {}
+    if end == today:
+        plans = {m['sku']: {} for c in sources for m in c['mappings'] if str(m['product_id']) == str(product_id)}
+        plans.update({r['sku']: r['inputs'] for r in conn.execute(
+            'SELECT sku, inputs FROM operating_batch_plans WHERE product_id=%s', (product_id,))})
     result=calculate_product_metrics(dict(product),records,start,end,now=now_utc(),
         policies={**DEFAULT_POLICY,**(policy_row['policy'] if policy_row else {})},coverage=coverage,
-        tasks=tasks,events=events,rankings=ranks,sources=_json(sources))
+        tasks=tasks,events=events,rankings=ranks,sources=_json(sources),batch_inputs=plans)
     result['sources']=sources
     result['policy_version']=policy_row['version'] if policy_row else 0
     result['record_counts']={k:len(v) for k,v in records.items()}

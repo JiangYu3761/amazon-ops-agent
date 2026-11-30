@@ -174,6 +174,36 @@ class ProductMetricsTests(unittest.TestCase):
         r=self.run_engine({'sales':[self.sale(sku='A',units=10),self.sale(sku='B',units=2)],'inventory':[self.stock(sku='A',fulfillable=0),self.stock(sku='B',fulfillable=100)]},coverage=self.coverage(),policies=self.policy(lead_time_days=1,safety_days=0,review_days=1))
         self.assertEqual(self.value(r,'inventory','recommended_replenishment'),10)
 
+    def test_live_batch_demand_uses_only_complete_closed_sales_for_each_sku(self):
+        start, previous, today = '2026-11-20', '2026-11-21', '2026-11-22'
+        records = {'sales': [self.sale(start, 'A', units=10), self.sale(previous, 'A', units=10),
+                             self.sale(today, 'A', units=999), self.sale(start, 'B', units=3)],
+                   'inventory': [self.stock(today, 'A', 520), self.stock(today, 'B', 78)]}
+        result = self.run_engine(records, (start, today), coverage=self.coverage((start, previous)),
+                                 policies={'safety_days': 0})
+        plans = result['modules']['inventory']['batch_plans']
+        self.assertEqual([(p['sku'], p['daily_units'], p['batches'][0]['suggested_units']) for p in plans],
+                         [('A', 10, 140), ('B', 1.5, 21)])
+        incomplete = self.run_engine(records, (start, today), coverage=self.coverage((start,)), policies={'safety_days': 0})
+        self.assertNotIn('suggested_units', incomplete['modules']['inventory']['batch_plans'][0]['batches'][0])
+        # Manual demand still requires a fresh inventory balance.
+        stale = self.run_engine({'inventory': [self.stock(start, 'A', 520)]}, (start, today),
+                                policies={'safety_days': 0, 'inventory_max_age_days': 1},
+                                batch_inputs={'A': {'baseline_daily_units': 10}})
+        self.assertNotIn('suggested_units', stale['modules']['inventory']['batch_plans'][0]['batches'][0])
+
+    def test_planner_ignores_snapshot_eta_but_never_skips_invalid_intervening_sales(self):
+        start, previous, today = '2026-11-20', '2026-11-21', '2026-11-22'
+        inputs = {'A': {'baseline_daily_units': 10}}
+        records = {'inventory': [self.stock(today, 'A', 520, inbound_eta=start),
+                                 self.stock(today, 'A', 520, inbound_eta=previous)]}
+        plan = self.run_engine(records, (start, today), policies={'safety_days': 0}, batch_inputs=inputs)
+        self.assertEqual(plan['modules']['inventory']['batch_plans'][0]['batches'][0]['suggested_units'], 140)
+        records = {'inventory': [self.stock(start, 'A', 520)], 'sales': [self.sale(previous, 'A', units=-1)]}
+        plan = self.run_engine(records, (start, today), policies={'safety_days': 0}, batch_inputs=inputs,
+                               coverage=self.coverage((start, previous)))
+        self.assertNotIn('suggested_units', plan['modules']['inventory']['batch_plans'][0]['batches'][0])
+
     def test_missing_inventory_sku_or_stale_snapshot_blocks_replenishment(self):
         for stocks in [[self.stock(sku='A')],[self.stock('2026-10-01','A'),self.stock('2026-10-01','B')]]:
             r=self.run_engine({'sales':[self.sale(sku='A'),self.sale(sku='B')],'inventory':stocks},coverage=self.coverage(),policies=self.policy())

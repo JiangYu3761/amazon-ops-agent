@@ -103,6 +103,7 @@ class DataAutomationIntegrationTests(unittest.TestCase):
             # Only these fixtures are removed, in dependency order, in this
             # already-guarded disposable database.
             conn.execute('DELETE FROM operating_csv_artifacts WHERE product_id=ANY(%s)', (self.products,))
+            conn.execute('DELETE FROM inventory_snapshots WHERE product_id=ANY(%s)', (self.products,))
             conn.execute('DELETE FROM data_imports WHERE product_id=ANY(%s)', (self.products,))
             conn.execute('DELETE FROM products WHERE id=ANY(%s)', (self.products,))
             conn.commit()
@@ -222,6 +223,63 @@ class DataAutomationIntegrationTests(unittest.TestCase):
         self.assertTrue(all(r['actor_id'] == self.ids['admin'] for r in history))
         self.assertEqual([r['action'] for r in audit], ['created', 'updated'])
         self.assertEqual(self.enqueue(source)['status'], 'queued')
+
+    def test_batch_plan_persistence_scope_concurrency_and_live_projection(self):
+        from urllib.parse import urlencode
+        sku = self.product['sku']
+        today = datetime.now(timezone.utc).astimezone(ZoneInfo('America/Los_Angeles')).date()
+        root = '/api/products/' + str(self.product['id'])
+        path = root + '/analytics/batch-plan?' + urlencode({'sku': sku})
+        member, admin = self.clients['member'], self.clients['admin']
+        body = {'expected_version': 0, 'inputs': {'first_dispatch': today.isoformat(), 'baseline_daily_units': 10}}
+        self.assertEqual(member.get(path).json()['version'], 0)
+        self.assertEqual(self.clients['anonymous'].get(path).status_code, 401)
+        self.assertEqual(member.put(path, json=body).status_code, 403)
+        wrong_sku = root + '/analytics/batch-plan?' + urlencode({'sku': self.other['sku']})
+        self.assertEqual(admin.put(wrong_sku, json=body).status_code, 422)
+        saved = admin.put(path, json=body)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()['version'], 1)
+        self.assertEqual(admin.put(path, json=body).json(), saved.json())
+        self.assertEqual(member.get(path).json(), saved.json())
+        stale = {**body, 'inputs': {'baseline_daily_units': 99}}
+        self.assertEqual(admin.put(path, json=stale).status_code, 409)
+
+        csv = f'date,sku,asin,fulfillable,reserved,inbound,unsellable\n{today},{sku},,520,0,999,0\n'
+        response = admin.post(root + '/imports', data={'import_type': 'inventory'}, files={'file': ('inventory.csv', csv)})
+        self.assertEqual(response.status_code, 201, response.text)
+        config = {'expected_version': 0, 'policy': {'safety_days': 0}}
+        self.assertEqual(admin.put(root + '/analytics/policy', json=config).status_code, 200)
+        data = member.get(root + '/analytics').json()['modules']['inventory']['batch_plans']
+        self.assertEqual([p['sku'] for p in data], [sku])
+        self.assertEqual(data[0]['batches'][0]['suggested_units'], 140)
+        self.assertEqual(data[0]['batches'][0]['next_delay_gap']['units'], 70)
+        history = member.get(root + '/analytics', params={'end_date': (today - timedelta(days=1)).isoformat()})
+        self.assertNotIn('batch_plans', history.json()['modules']['inventory'])
+
+    def test_batch_plan_competing_edits_and_legacy_policy_updates(self):
+        root = '/api/products/' + str(self.product['id']) + '/analytics'
+        path = root + '/batch-plan'
+        admin = self.clients['admin']
+
+        def submit(rate):
+            with self.Client(self.app, headers={'X-Workflow-Request': '1'}, cookies=admin.cookies) as client:
+                return client.put(path, params={'sku': self.product['sku']},
+                                  json={'expected_version': 0, 'inputs': {'baseline_daily_units': rate}})
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            responses = list(workers.map(submit, [4, 7]))
+        self.assertEqual(sorted(r.status_code for r in responses), [200, 409])
+        winner = next(r.json() for r in responses if r.status_code == 200)
+        self.assertEqual(admin.get(path, params={'sku': self.product['sku']}).json(), winner)
+
+        policy = root + '/policy'
+        custom = {'normal_listing_days': 9, 'slow_listing_days': 16, 'dispatch_interval_days': 15}
+        self.assertEqual(admin.put(policy, json={'expected_version': 0, 'policy': custom}).status_code, 200)
+        legacy = admin.put(policy, json={'expected_version': 1, 'policy': {'safety_days': 0}})
+        self.assertEqual({k: legacy.json()['policy'][k] for k in custom}, custom)
+        invalid = admin.put(policy, json={'expected_version': 2, 'policy': {'slow_listing_days': 7}})
+        self.assertEqual(invalid.status_code, 422)
+        self.assertEqual(admin.get(policy).json()['version'], 2)
 
     def test_anonymous_and_member_cannot_mutate_connections_policy_or_import_csv(self):
         source, body = self.create()
