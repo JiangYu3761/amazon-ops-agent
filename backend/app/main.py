@@ -13,6 +13,9 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, field_validator
 from psycopg.types.json import Jsonb
 
+from .competitor_api import router as competitor_router
+from .competitor_worker import CompetitorWorker
+from .competitor_context import local_monitor_summary
 from .agent import analyze_product
 from .context import PageId, build_context, resolve_scope
 from .db import connection
@@ -29,10 +32,15 @@ from .data_automation import router as data_router, load_product_analytics, _aud
 @asynccontextmanager
 async def lifespan(app):
     from .sync_worker import SyncWorker
-    worker=SyncWorker()
-    worker.start()
-    try:yield
-    finally:worker.stop()
+    reports = SyncWorker()
+    monitor = CompetitorWorker()
+    reports.start()
+    try:
+        monitor.start()
+        yield
+    finally:
+        monitor.stop()
+        reports.stop()
 
 
 app = FastAPI(title="Amazon Operations Agent API", version="0.5.0",lifespan=lifespan)
@@ -41,12 +49,13 @@ app.include_router(auth_router)
 app.include_router(process_router)
 app.include_router(approvals_router)
 app.include_router(data_router)
+app.include_router(competitor_router)
 
 
 @app.middleware('http')
 async def private_process_responses(request, call_next):
     response = await call_next(request)
-    if request.url.path.startswith(('/api/process', '/api/workflow-auth', '/api/approvals','/api/integrations')) or any(part in request.url.path for part in ('/analytics','/imports','/operating-summary','/records')):
+    if request.url.path.startswith(('/api/process', '/api/workflow-auth', '/api/approvals','/api/integrations','/api/competitors')) or any(part in request.url.path for part in ('/analytics','/imports','/operating-summary','/records')):
         response.headers['Cache-Control'] = 'no-store'
     return response
 app.add_middleware(
@@ -487,7 +496,10 @@ async def agent_chat(body: AgentChatRequest,actor=Depends(require_user)):
         product = conn.execute("SELECT id FROM products WHERE id=%s", (body.product_id,)).fetchone()
         if not product:
             raise HTTPException(404, "Product not found")
-        context = build_context(conn, body.product_id, scope, body.filters)
+        try:
+            context = build_context(conn, body.product_id, scope, body.filters)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(422, '请核对当前页面的筛选条件') from exc
         if scope in {'dashboard','global','shop','listing','ads','inventory','calendar','finance','service','compliance','agent'}:
             try:
                 start=date.fromisoformat(body.filters['start_date']) if body.filters.get('start_date') else None
@@ -530,6 +542,9 @@ async def agent_chat(body: AgentChatRequest,actor=Depends(require_user)):
     except LLMNotConfigured:
         answer = f"外部AI尚未配置。当前请求已正确限定为“{scope}”数据范围。配置 LLM_API_KEY 和 LLM_MODEL 后即可获得真实回答。"
         model = "not_configured"
+        if scope == "ranking" and "competitors" in context:
+            answer = local_monitor_summary(context["competitors"])
+            model = "local_summary"
     except httpx.HTTPError as exc:
         raise HTTPException(502, f"External AI request failed: {exc.__class__.__name__}") from exc
     with connection() as conn:

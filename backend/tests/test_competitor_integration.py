@@ -1,0 +1,241 @@
+"""HTTP and lease lifecycle on a disposable PostgreSQL database; never calls Amazon."""
+import hashlib
+import os
+import secrets
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
+from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+
+@unittest.skipUnless(os.getenv('WORKFLOW_INTEGRATION') == '1', 'requires disposable PostgreSQL')
+class CompetitorIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not urlsplit(os.environ['DATABASE_URL']).path.startswith('/homa_workflow_test_'):
+            raise RuntimeError('Competitor integration requires the dedicated test database')
+        from fastapi.testclient import TestClient
+        from app.db import connection
+        from app.main import app
+        from app.workflow_auth import COOKIE
+
+        cls.db = staticmethod(connection)
+        cls.users, cls.clients = {}, {}
+        with connection() as conn:
+            for role in ('admin', 'member'):
+                token = secrets.token_urlsafe(32)
+                uid = conn.execute("""INSERT INTO app_users(email,display_name)
+                    VALUES(%s,'竞品验收') RETURNING id""", (uuid4().hex+'@example.test',)).fetchone()['id']
+                conn.execute("INSERT INTO workflow_accounts(user_id,password_hash,is_admin) VALUES(%s,'test',%s)",
+                             (uid, role == 'admin'))
+                conn.execute("INSERT INTO workflow_sessions VALUES(%s,%s,now()+interval '1 hour')",
+                             (hashlib.sha256(token.encode()).hexdigest(), uid))
+                cls.users[role] = uid
+                cls.clients[role] = TestClient(app, headers={'X-Workflow-Request': '1'}, cookies={COOKIE: token})
+        cls.clients['anonymous'] = TestClient(app)
+        cls.addClassCleanup(cls.remove_accounts)
+        guard = patch('app.competitor_collector.collect', side_effect=AssertionError('no live requests in tests'))
+        guard.start()
+        cls.addClassCleanup(guard.stop)
+
+    @classmethod
+    def remove_accounts(cls):
+        for client in cls.clients.values():
+            client.close()
+        ids = list(cls.users.values())
+        with cls.db() as conn:
+            conn.execute('DELETE FROM audit_logs WHERE actor_id=ANY(%s)', (ids,))
+            conn.execute('DELETE FROM workflow_sessions WHERE user_id=ANY(%s)', (ids,))
+            conn.execute('DELETE FROM workflow_accounts WHERE user_id=ANY(%s)', (ids,))
+            conn.execute('DELETE FROM app_users WHERE id=ANY(%s)', (ids,))
+
+    def setUp(self):
+        self.asin = 'B0' + uuid4().hex[:8].upper()
+        self.keyword = 'fixture ' + uuid4().hex
+        self.products = []
+        self.addCleanup(self.remove_targets)
+        with self.db() as conn:
+            for i in range(3):
+                row = conn.execute("""INSERT INTO products(model,name,marketplace)
+                    VALUES(%s,'竞品测试','US') RETURNING id""", (uuid4().hex,)).fetchone()
+                self.products.append(row['id'])
+
+    def remove_targets(self):
+        with self.db() as conn:
+            conn.execute("DELETE FROM competitor_targets WHERE value IN (%s,%s)", (self.asin, self.keyword))
+            conn.execute("DELETE FROM products WHERE id=ANY(%s)", (self.products,))
+
+    def path(self, index, resource):
+        return '/api/competitors/products/' + str(self.products[index]) + '/' + resource
+
+    def subscribe(self, index):
+        response = self.clients['member'].post(self.path(index, 'targets'), json={
+            'marketplace': 'US', 'asins': [self.asin.lower(), 'https://www.amazon.com/dp/' + self.asin],
+            'label': 'competitor',
+        })
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()
+
+    def dashboard(self, index):
+        response = self.clients['member'].get(self.path(index, 'dashboard'))
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def collect(self, job, price):
+        from app.competitor_worker import execute_target
+        snapshot = dict(data={'price': price, 'currency': 'USD', 'title': 'Fixture'},
+                        evidence={'title': 'Fixture', 'location': '10001', 'price': str(price)})
+        collector = Mock(return_value=snapshot)
+        self.assertTrue(execute_target(job, collector=collector))
+        collector.assert_called_once_with('US', 'asin', self.asin, '10001')
+
+    def test_product_subscriptions_history_and_idempotent_review_task(self):
+        from app.competitor_worker import claim_target
+
+        self.assertEqual(self.clients['anonymous'].get(self.path(0, 'dashboard')).status_code, 401)
+        for idx in (0, 1):
+            self.assertEqual(self.subscribe(idx)['added'], 1)
+        self.assertEqual(self.subscribe(0)['existing'], 1)
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            jobs = [job for job in pool.map(lambda _: claim_target(), range(3)) if job]
+        self.assertEqual(len(jobs), 1)
+        first = jobs[0]
+        self.collect(first, 39.99)
+        self.assertIsNone(claim_target())
+        with self.db() as conn:
+            schedule = conn.execute("SELECT next_due_at FROM competitor_targets WHERE id=%s",
+                                    (first['id'],)).fetchone()
+            self.assertEqual(schedule['next_due_at'] - first['next_due_at'], timedelta(hours=4))
+        p1, p2 = self.dashboard(0), self.dashboard(1)
+        self.assertEqual(p1['total_runs'], 1)
+        self.assertEqual(p1['runs'][0]['id'], p2['runs'][0]['id'])
+        self.assertEqual(p1['total_changes'], 0)
+        self.assertEqual(self.subscribe(2)['added'], 1)
+        self.assertEqual(self.dashboard(2)['total_runs'], 0)
+        first_evidence = 'runs/' + p1['runs'][0]['id']
+        self.assertEqual(self.clients['member'].get(self.path(2, first_evidence)).status_code, 404)
+        response = self.clients['member'].patch(self.path(1, 'targets/' + p2['targets'][0]['id']),
+                                                json={'active': False})
+        self.assertEqual(response.status_code, 200)
+        with self.db() as conn:
+            conn.execute("UPDATE competitor_targets SET next_due_at=now() WHERE id=%s", (first['id'],))
+        self.collect(claim_target(), 29.99)
+        p1 = self.dashboard(0)
+        self.assertEqual(p1['total_runs'], 2)
+        self.assertEqual(self.dashboard(1)['total_runs'], 1)
+        self.assertEqual(self.dashboard(2)['total_changes'], 0)
+        change, = p1['changes']
+        self.assertEqual((change['field'], change['before'], change['after']), ('price', 39.99, 29.99))
+        evidence = self.clients['admin'].get(self.path(0, 'runs/' + change['run_id'])).json()
+        self.assertEqual(evidence['data']['price'], 29.99)
+        self.assertEqual(evidence['evidence']['location'], '10001')
+        review_path = 'changes/' + change['id'] + '/review'
+        body = {'status': 'following', 'owner_id': str(self.users['member']), 'note': '已复核价格',
+                'review_on': '2030-01-02', 'create_task': True}
+        self.assertEqual(self.clients['member'].put(self.path(0, review_path), json=body).status_code, 403)
+        self.assertEqual(self.clients['admin'].put(self.path(1, review_path), json=body).status_code, 404)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            reviews = list(pool.map(lambda _: self.clients['admin'].put(self.path(0, review_path), json=body), range(2)))
+        self.assertEqual([r.status_code for r in reviews], [200, 200], [r.text for r in reviews])
+        task_id = reviews[0].json()['task_id']
+        self.assertTrue(task_id)
+        self.assertEqual(task_id, reviews[1].json()['task_id'])
+        self.assertEqual(self.dashboard(0)['changes'][0]['review']['task_id'], task_id)
+        history = self.clients['admin'].get(self.path(0, 'changes/' + change['id'] + '/history')).json()['history']
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]['after']['notes'], '已复核价格')
+        with self.db() as conn:
+            evidence_count = conn.execute("SELECT count(*) n FROM task_evidence WHERE task_id=%s", (task_id,)).fetchone()
+            self.assertEqual(evidence_count['n'], 2)
+
+    def test_agent_reads_only_selected_target_view_and_uses_local_records(self):
+        from app.competitor_worker import claim_target
+        self.subscribe(0)
+        self.collect(claim_target(), 39.99)
+        first = self.dashboard(0)['targets'][0]
+
+        def chat(filters):
+            with patch.dict(os.environ, {'LLM_API_KEY': '', 'LLM_MODEL': ''}):
+                response = self.clients['member'].post('/api/agent/chat', json={
+                    'product_id': str(self.products[0]), 'page_id': 'ranking', 'message': '@竞品 最近怎么样？',
+                    'filters': filters,
+                })
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()['model'], 'local_summary')
+            with self.db() as conn:
+                record = conn.execute("""SELECT context_snapshot FROM agent_messages
+                    WHERE conversation_id=%s AND role='user'""", (response.json()['conversation_id'],)).fetchone()
+            return record['context_snapshot']['competitors']
+
+        runs = chat({'monitor_tab': 'runs', 'monitor_target': first['id'], 'monitor_asin': self.asin})
+        self.assertEqual(runs['trend']['points'][0]['price'], 39.99)
+        self.assertNotIn('changes', runs)
+        self.assertEqual(chat({'monitor_tab': 'review', 'monitor_review_state': 'due'})['changes'], [])
+        self.assertEqual(chat({'monitor_tab': 'targets', 'search': '重点竞品'})['targets'][0]['value'], self.asin)
+
+    def test_keyword_tracks_the_current_products_asin_and_skips_missed_slots(self):
+        from app.competitor_worker import CADENCE, claim_target, execute_target
+
+        for idx in (0, 1):
+            result = self.clients['member'].post(self.path(idx, 'targets'), json={
+                'marketplace': 'US', 'keywords': [self.keyword],
+            })
+            self.assertEqual(result.status_code, 201, result.text)
+        with self.db() as conn:
+            conn.execute("UPDATE products SET asin=%s WHERE id=%s", (self.asin, self.products[0]))
+            conn.execute("UPDATE competitor_targets SET next_due_at=now()-interval '13 hours' WHERE value=%s",
+                         (self.keyword,))
+
+        def snapshot(asin):
+            return {'data': {'pages': 1, 'results': [{'asin': asin, 'page': 1, 'position': 1,
+                                'organic_rank': 1, 'sponsored_rank': None}]}, 'evidence': {'pages': [1]}}
+
+        first = claim_target()
+        self.assertLess(first['claimed_at'] - first['next_due_at'], CADENCE)
+        self.assertTrue(execute_target(first, collector=Mock(return_value=snapshot(self.asin))))
+        self.assertIsNone(claim_target())
+        self.assertEqual(self.dashboard(0)['total_runs'], 1)
+        with self.db() as conn:
+            conn.execute("UPDATE competitor_targets SET next_due_at=now() WHERE id=%s", (first['id'],))
+        self.assertTrue(execute_target(claim_target(), collector=Mock(return_value=snapshot('B0TEST0001'))))
+        mine = self.dashboard(0)['changes']
+        other = self.dashboard(1)['changes']
+        self.assertEqual({c['field'] for c in mine}, {'organic_first_page', 'watched_rank'})
+        self.assertEqual({c['field'] for c in other}, {'organic_first_page'})
+        movement = next(c for c in mine if c['field'] == 'watched_rank')
+        self.assertEqual(movement['before']['organic_rank'], 1)
+        self.assertIsNone(movement['after']['organic_rank'])
+
+    def test_expired_lease_and_delayed_retry(self):
+        from app.competitor_collector import CollectionError
+        from app.competitor_worker import claim_target, execute_target
+
+        self.subscribe(0)
+        stale = claim_target()
+        with self.db() as conn:
+            conn.execute("UPDATE competitor_targets SET lease_expires_at=now()-interval '1 second' WHERE id=%s",
+                         (stale['id'],))
+        replacement = claim_target()
+        self.assertNotEqual(stale['lease_token'], replacement['lease_token'])
+        self.assertFalse(execute_target(stale, collector=Mock(return_value={'data': {}, 'evidence': {}})))
+        self.assertTrue(execute_target(replacement, collector=Mock(side_effect=CollectionError('temporary', retryable=True))))
+        failed = self.dashboard(0)
+        self.assertEqual(failed['total_runs'], 1)
+        self.assertEqual(failed['runs'][0]['status'], 'failed')
+        self.assertIsNone(failed['targets'][0]['last_success_at'])
+        delay = datetime.fromisoformat(failed['targets'][0]['next_run_at']) - datetime.fromisoformat(failed['runs'][0]['observed_at'])
+        self.assertEqual(delay, timedelta(minutes=5))
+        self.assertIsNone(claim_target())
+        with self.db() as conn:
+            conn.execute("UPDATE competitor_targets SET retry_at=now() WHERE id=%s", (stale['id'],))
+        retry = claim_target()
+        self.assertEqual(retry['next_due_at'], stale['next_due_at'])
+        self.assertEqual(retry['attempt'], 1)
+        self.collect(retry, 39.99)
+        recovered = self.dashboard(0)
+        self.assertEqual(recovered['total_runs'], 2)
+        self.assertEqual(recovered['runs'][0]['status'], 'success')
+        self.assertEqual(recovered['total_changes'], 0)

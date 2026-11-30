@@ -1,0 +1,367 @@
+/* The live dashboard reads durable observations. Static preview keeps only a draft watchlist. */
+window.competitorsUI = (() => {
+  const tabs = {review: '老板复盘', targets: '监控清单', runs: '采集记录', legacy: '历史排名'};
+  const kinds = {keyword: '搜索词', asin: 'ASIN'};
+  const labels = {watch: '关注', own: '自家商品', competitor: '重点竞品'};
+  const reviews = {open: '待处理', following: '跟进中', closed: '已复核'};
+  const reviewStates={all:'全部',...reviews,due:'到复核日'};
+  const statuses = {success: '成功', succeeded: '成功', failed: '采集失败', running: '采集中', skipped: '已跳过', queued: '待采集'};
+  const fields = {
+    title:'标题', price:'售价', currency:'币种', coupon:'优惠券', coupon_observed:'本轮首次观察到优惠券', availability:'可售状态', rating:'评分',
+    review_count:'评价数', seller:'购物车卖家', delivery:'配送承诺', bsr:'分类 BSR', image:'主图', bullets:'五点描述',
+    organic_first_page:'首页自然位', sponsored_first_page:'首页广告位', watched_rank:'已关注商品排名',
+    asin:'ASIN', organic_rank:'自然位', sponsored_rank:'广告位', position:'展示顺序', page:'页码'
+  };
+  const marketNames = {US:'美国', CA:'加拿大', UK:'英国', DE:'德国', JP:'日本'};
+  const previewLocations = {US:['纽约 · 曼哈顿','10001'],CA:['多伦多 · 金融区','M5X 1A9'],UK:['伦敦 · 伦敦金融城','EC2V 7HH'],DE:['莱茵－鲁尔 · 杜塞尔多夫','40213'],JP:['东京 · 千代田区丸之内','100-0005']};
+  const hostByMarket = {US:'amazon.com',CA:'amazon.ca',UK:'amazon.co.uk',DE:'amazon.de',JP:'amazon.co.jp'};
+  const state = {product:null, tab:'review', reviewState:'all', days:7, target:'', offset:0, key:'', request:0, data:null, error:null, markets:null};
+  const trend={key:'',request:0,data:null,error:null,asin:null,target:''};
+  const btn = (text, action, attrs='', primary=false) => `<button type="button" class="btn ${primary?'primary':''}" data-cm="${action}" ${attrs}>${text}</button>`;
+  const endpoint = (id, path) => `/api/competitors/products/${encodeURIComponent(id)}/${path}`;
+  const date = value => value ? new Date(value).toLocaleString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}) : '—';
+  const marketText = r => [marketNames[r.marketplace] || r.marketplace, r.postal_code].filter(Boolean).join(' · ');
+  const queue = () => state.tab==='review'?state.reviewState:'all';
+  const filters = () => ({monitor_review_state:queue(),monitor_tab:state.tab, monitor_days:state.days, monitor_target:state.target, monitor_offset:state.offset, monitor_asin:state.tab==='runs'&&state.target===trend.target?trend.asin||'':''});
+  const key = () => [mode, productId, state.days, state.target, state.offset, queue()].join('|');
+
+  function invalidate() {
+    state.key=''; state.data=null; state.error=null; state.request++;
+    trend.key='';trend.data=null;trend.error=null;trend.request++;
+  }
+  function align() {
+    if (state.product===productId) return;
+    state.product=productId; state.target=''; state.offset=0;trend.target='';trend.asin=null;
+    invalidate();
+  }
+  async function load() {
+    const wanted=key();
+    if (wanted===state.key) return;
+    const request=++state.request;
+    state.key=wanted; state.data=null; state.error=null;
+    const params=new URLSearchParams({days:String(state.days),offset:String(state.offset),review_state:queue()});
+    if(state.target) params.set('target_id',state.target);
+    try {
+      const data=await api(endpoint(productId,'dashboard?'+params));
+      if(request===state.request && key()===wanted) {
+        const count=state.tab==='review'?data.total_changes:data.total_runs;
+        if(state.offset>0 && state.offset>=count) state.offset=Math.max(0,Math.floor((count-1)/100)*100);
+        else state.data=data;
+      }
+    } catch(error) {
+      if(request===state.request && key()===wanted) state.error=error;
+    } finally {
+      if(request===state.request && view==='ranking') render();
+    }
+  }
+  function draftData() {
+    const targets=(ws.competitorTargets || []).filter(t=>t.product_id===productId);
+    return {targets,changes:[],runs:[],total_changes:0,total_runs:0,permissions:{}};
+  }
+  function visible(rows) {
+    const q=query.trim().toLocaleLowerCase();
+    return rows.filter(r=>[r.value,r.marketplace,marketText(r),r.field,fields[r.field],r.label,labels[r.label],JSON.stringify(r.before),JSON.stringify(r.after),r.review?.note].some(v=>String(v||'').toLocaleLowerCase().includes(q)));
+  }
+  function actions() {
+    align();
+    if(!product(productId) || (mode!=='demo' && !state.data)) return '';
+    return btn(icon('plus')+'添加监控对象','add','',true);
+  }
+  const pill = (text, good=false) => `<span class="pill ${good?'info':'warning'}">${e(text)}</span>`;
+  function tabsHtml() {
+    return `<nav class="cm-tabs" aria-label="竞品监控视图">${Object.entries(tabs).map(([id,name])=>`<button type="button" data-cm="tab" data-tab="${id}" aria-current="${state.tab===id?'page':'false'}">${name}</button>`).join('')}</nav>`;
+  }
+  function summary() {
+    if(mode==='demo') return `当前型号的本机监控清单有 ${draftData().targets.length} 个草稿目标。静态预览尚无真实采集证据。`;
+    return '竞品监控按选定型号、周期与对象查询页面证据。请在具体型号下查看复盘。';
+  }
+  function page() {
+    align();
+    if(!product(productId)) return empty('先建立产品型号','关键词、竞品 ASIN 和跟进事项都按型号保存。');
+    const nav=tabsHtml();
+    if(state.tab==='legacy') return nav+renderRanking();
+    if(mode==='server') void load();
+    if(state.error) {
+      const login=state.error.status===401;
+      return nav+empty(login?'登录后查看竞品监控':'竞品监控读取失败',login?'使用工作台现有的协作账户。':state.error.message,btn(login?'登录协作账户':'重新读取',login?'login':'refresh'));
+    }
+    const data=mode==='demo'?draftData():state.data;
+    if(!data) return nav+'<div class="loading-state">正在读取监控清单与采集记录…</div>';
+    const active=data.targets.filter(t=>t.active).length;
+    const last=data.targets.map(t=>t.last_success_at).filter(Boolean).sort().at(-1);
+    const failed=data.targets.filter(t=>t.active && t.last_status==='failed').length;
+    const stats=`<div class="cm-status"><strong>${mode==='demo'?'本机清单草稿':(data.worker?.online?'采集服务在线':'采集服务离线')}</strong><span>${active} 个启用目标 · 每 4 小时一轮</span><span>${mode==='demo'?'静态预览不会执行采集':'最近成功 '+date(last)+'（本机时间）'}</span>${failed?`<span class="pill warning">最近一轮失败 ${failed} 项</span>`:''}${mode==='server'?btn('刷新','refresh'):''}</div>`;
+    const options=data.targets.map(t=>`<option value="${e(t.id)}" ${state.target===t.id?'selected':''}>${e(t.value+' · '+marketText(t))}</option>`).join('');
+    const queueFilter=state.tab==='review'?`<label>跟进队列 <select data-cm-filter="queue" title="到复核日包含按产品业务日期已到期且仍待复核的变化">${Object.entries(reviewStates).map(([code,name])=>`<option value="${code}" ${state.reviewState===code?'selected':''}>${name}</option>`).join('')}</select></label>`:'';
+    const bar=state.tab==='targets'?'':`<div class="cm-filters"><label>回顾周期 <select data-cm-filter="days">${[7,30,90].map(n=>`<option value="${n}" ${n===state.days?'selected':''}>近 ${n} 天</option>`).join('')}</select></label><label>监控对象 <select data-cm-filter="target"><option value="">全部</option>${options}</select></label>${queueFilter}</div>`;
+    const body=state.tab==='targets'?targetList(data):state.tab==='runs'?runList(data):changeList(data);
+    return nav+stats+bar+body;
+  }
+  function targetList(data) {
+    const rows=visible(data.targets);
+    if(!rows.length) return empty(query?'没有匹配的目标':'还没有监控对象',query?'调整顶部搜索条件。':'添加关键词可追踪搜索结果，添加 ASIN 可跟踪价格和页面内容。',query?'':btn('添加监控对象','add','',true));
+    return `<section class="panel"><div class="panel-head"><h2>监控清单</h2><span class="label">${rows.length} 个目标</span></div><div class="table-wrap"><table class="task-table"><thead><tr><th>监控对象</th><th>站点 / 邮编</th><th>最近一轮</th><th>最近成功</th><th>下次计划</th><th>操作</th></tr></thead><tbody>${rows.map(t=>`<tr><td><strong>${e(t.value)}</strong><small class="cm-meta">${e(kinds[t.kind])} · ${e(labels[t.label]||t.label)}</small></td><td>${e(marketText(t))}</td><td>${e(statuses[t.last_status]||t.last_status||'尚无记录')}</td><td>${date(t.last_success_at)}</td><td>${t.active?(mode==='demo'?'草稿':date(t.next_run_at)):'已暂停'}</td><td><div class="cm-row-actions">${btn('历史','history',`data-id="${e(t.id)}"`)}${btn(t.active?'暂停':'恢复','toggle',`data-id="${e(t.id)}"`)}</div></td></tr>`).join('')}</tbody></table></div></section>`;
+  }
+  function pager(total) {
+    if(total<=100 && !state.offset) return '';
+    return `<div class="cm-pager"><span>第 ${Math.floor(state.offset/100)+1} 页 · 共 ${total} 条</span>${btn('上一页','prev',state.offset?'':'disabled')}${btn('下一页','next',state.offset+100<total?'':'disabled')}</div>`;
+  }
+  async function loadTrend(target) {
+    const params=new URLSearchParams({days:String(state.days)});
+    if(target.kind==='keyword') params.set('asin',trend.asin);
+    const route=endpoint(productId,`targets/${encodeURIComponent(target.id)}/trend?${params}`);
+    if(route===trend.key) return;
+    const n=++trend.request;
+    trend.key=route;trend.data=null;trend.error=null;
+    try {
+      const data=await api(route);
+      if(n===trend.request) trend.data=data;
+    } catch(error) {if(n===trend.request) trend.error=error.message;}
+    finally {if(n===trend.request && view==='ranking' && state.tab==='runs' && state.target===target.id) render();}
+  }
+  function plotTrend(series) {
+    const points=series.points,rank=series.kind==='keyword';
+    const dimensions=rank?[['organic_rank','自然位','#674ea5'],['sponsored_rank','广告位','#1a7778']]:[['price',series.currency+' 售价','#674ea5']];
+    const numeric=(pt,k)=>pt.status==='success' && Number.isFinite(pt[k]) && (rank || pt.currency===series.currency);
+    const values=points.flatMap(p=>dimensions.filter(([k])=>numeric(p,k)).map(([k])=>p[k]));
+    const hasValue=values.length>0;
+    const low=Math.min(...values),high=Math.max(...values);
+    const timestamps=points.map(p=>Date.parse(p.observed_at));
+    const x=i=>timestamps.at(-1)===timestamps[0]?360:55+630*(timestamps[i]-timestamps[0])/(timestamps.at(-1)-timestamps[0]);
+    const y=v=>low===high?63:rank?18+90*(v-low)/(high-low):108-90*(v-low)/(high-low);
+    const timeLabel=t=>new Date(t).toLocaleDateString('zh-CN',{month:'2-digit',day:'2-digit'})+' '+new Date(t).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
+    let marks='';
+    if(hasValue) {
+      for(const v of new Set([low,high])) marks+=`<line x1="55" x2="685" y1="${y(v)}" y2="${y(v)}" stroke="#e1e4ed"/><text x="48" y="${y(v)+4}" text-anchor="end">${v}</text>`;
+      marks+=dimensions.map(([k,label,color])=>{
+        let prev=null;
+        return points.map((p,i)=>{
+          if(!numeric(p,k)) {prev=null;return '';}
+          const a=x(i),b=y(p[k]),current=Date.parse(p.scheduled_at);
+          const line=prev && current-prev.time<=4*3600000 ? `<line x1="${prev.x}" y1="${prev.y}" x2="${a}" y2="${b}" stroke="${color}" stroke-width="2"/>`:'';
+          prev={x:a,y:b,time:current};
+          return line+`<circle cx="${a}" cy="${b}" r="3" fill="${color}"><title>${e(date(p.observed_at)+' · '+label+' '+p[k])}</title></circle>`;
+        }).join('');
+      }).join('');
+      marks+=`<text x="55" y="132">${e(timeLabel(timestamps[0]))}</text>`;
+      if(timestamps.at(-1)!==timestamps[0]) marks+=`<text x="685" y="132" text-anchor="end">${e(timeLabel(timestamps.at(-1)))}</text>`;
+    }
+    const chart=hasValue?`<div class="cm-legend">${dimensions.map(([,label,color])=>`<span style="color:${color}">● ${e(label)}</span>`).join('')}</div><svg class="cm-chart" role="img" aria-label="${rank?'分时自然位与广告位':'分时售价走势'}" viewBox="0 0 710 142">${marks}</svg>`:'<p>本周期尚无可绘制的观测值。</p>';
+    const rows=points.map(p=>{
+      let status=statuses[p.status]||p.status;
+      if(p.status==='success' && rank && p.found===false) status='采集范围内未见';
+      if(p.status==='success' && !rank && !numeric(p,'price')) status=p.currency && p.currency!==series.currency?'币种不一致':'未取得可比价格';
+      return `<tr><td>${date(p.observed_at)}</td><td>${e(status)}</td>${dimensions.map(([k])=>`<td>${numeric(p,k)?e(p[k]):'—'}</td>`).join('')}<td>${btn('证据','run',`data-id="${e(p.id)}"`)}</td></tr>`;
+    }).reverse().join('');
+    return chart+`<details><summary>${points.length} 次观测 · 查看数值与缺口</summary><div class="table-wrap"><table class="task-table"><thead><tr><th>观测时间</th><th>结果</th>${dimensions.map(([,name])=>`<th>${e(name)}</th>`).join('')}<th>快照</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
+  }
+  function trendPanel(data) {
+    const target=data.targets.find(t=>t.id===state.target);
+    if(!target || mode!=='server') return '';
+    const choices=data.targets.filter(t=>t.kind==='asin' && t.marketplace===target.marketplace);
+    if(trend.target!==target.id) {
+      trend.target=target.id;trend.asin=(target.kind==='keyword' ? choices.find(t=>t.label==='own')?.value || choices[0]?.value : target.value) || '';
+    }
+    const form=target.kind==='keyword'?`<form id="cmTrendForm"><label>定位 ASIN <input name="asin" list="cmTrendSuggestions" pattern="[A-Za-z0-9]{10}" maxlength="10" value="${e(trend.asin)}" required></label><datalist id="cmTrendSuggestions">${choices.map(t=>`<option value="${e(t.value)}">${e(labels[t.label])}</option>`).join('')}</datalist><button class="btn" type="submit">查看走势</button></form>`:'';
+    let body;
+    if(!trend.asin) body='<p>输入一个 ASIN，查看它在这个搜索词下的自然位和广告位。</p>';
+    else {
+      void loadTrend(target);
+      body=trend.error?`<p role="alert">${e(trend.error)} ${btn('重试','trend-retry')}</p>`:trend.data?plotTrend(trend.data):'<p>正在读取历史观测…</p>';
+    }
+    return `<section class="panel cm-trend"><div class="panel-head"><div><h2>${target.kind==='asin'?'价格走势':'搜索排名走势'}</h2><p>${e(target.value+' · '+marketText(target))} · 近 ${state.days} 天 · 缺失和跨轮间断处断线</p></div>${form}</div><div class="cm-plot">${body}</div></section>`;
+  }
+  function runList(data) {
+    const targets=new Map(data.targets.map(t=>[t.id,t]));
+    const rows=visible(data.runs.map(r=>({...targets.get(r.target_id),...r})));
+    return trendPanel(data)+`<section class="panel"><div class="panel-head"><h2>采集记录</h2><span class="label">${Number(data.total_runs)} 轮</span></div>${rows.length?`<div class="table-wrap"><table class="task-table"><thead><tr><th>采集时间</th><th>对象 / 配送地</th><th>结果</th><th>采集说明</th><th>页面证据</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${date(r.observed_at)}</td><td>${e(r.value)}<small class="cm-meta">${e(marketText(r))}</small></td><td>${pill(statuses[r.status]||r.status,['success','succeeded'].includes(r.status))}</td><td>${e(r.error||'—')}</td><td>${btn('查看记录','run',`data-id="${e(r.id)}"`)}</td></tr>`).join('')}</tbody></table></div>`:empty(query?'本页没有匹配的记录':'此范围尚无采集记录','可调整周期或监控对象。')}${pager(data.total_runs)}</section>`;
+  }
+  function readable(value) {
+    if(value===null || value===undefined) return '未取得';
+    if(Array.isArray(value)) return value.map(readable).join('、') || '无';
+    if(typeof value==='object') return Object.entries(value).map(([k,v])=>`${fields[k]||k} ${readable(v)}`).join(' · ');
+    return String(value);
+  }
+  function changeValue(c,value) {
+    if(c.field==='price' && c.currency && value!=null) return c.currency+' '+readable(value);
+    if(c.field==='watched_rank' && value?.asin) {
+      const organic=value.organic_rank,sponsored=value.sponsored_rank;
+      if(organic==null && sponsored==null) return value.asin+' · 采集范围内未见';
+      return value.asin+' · 自然位 '+(organic??'未见')+' · 广告位 '+(sponsored??'未见');
+    }
+    return readable(value);
+  }
+  function changeList(data) {
+    const rows=visible(data.changes);
+    const events=rows.map(c=>{
+      const rev=c.review||{}, firstPage=c.field.endsWith('_first_page');
+      const canEdit=data.permissions.admin || !rev.owner_id || rev.owner_id===data.permissions.person_id;
+      const owner=person(rev.owner_id)?.display_name||'未分配';
+      return `<article class="cm-event"><div class="cm-event-head"><div><small>${e(marketText(c))} · ${date(c.observed_at)}</small><h3>${e(fields[c.field]||c.field)}<span>${e(c.value)}</span></h3></div>${pill(reviews[rev.status||'open'],rev.status==='closed')}</div><div class="cm-diff"><div><small>${firstPage?'离开首页':'上次观测'}</small><p>${e(changeValue(c,c.before))}</p></div><div><small>${firstPage?'进入首页':'本次观测'}</small><p>${e(changeValue(c,c.after))}</p></div></div><div class="cm-foot"><span>${e(owner)}${rev.review_on?' · '+e(rev.review_on)+' 复核':''}${rev.note?' · '+e(rev.note):''}</span><div>${btn('查看前后证据','compare',`data-id="${e(c.id)}"`)}${rev.task_id?btn('关联任务','task',`data-id="${e(rev.task_id)}"`):''}${btn('跟进历史','audit',`data-id="${e(c.id)}"`)}${canEdit?btn('跟进','review',`data-id="${e(c.id)}"`):''}</div></div></article>`;
+    }).join('');
+    return `<section class="panel"><div class="panel-head"><h2>变化与跟进</h2><span class="label">近 ${state.days} 天 · ${Number(data.total_changes)} 条</span></div>${events||empty(query?'本页没有匹配的变化':queue()!=='all'?'当前队列没有事项':'此范围尚无变化记录',queue()!=='all'?'可调整跟进队列或回顾周期。':data.targets.length?'首轮成功采集会建立基线，后续成功记录可用于比较。':'添加监控对象后可在这里回看变化。',!data.targets.length?btn('添加监控对象','add','',true):'')}${pager(data.total_changes)}</section>`;
+  }
+  function openForm(title, body, saveLabel) {
+    modal(title, `<form id="cmForm">${body}<p class="cm-error" role="alert"></p><div class="cm-form-foot">${btn('取消','cancel')}<button type="submit" class="btn primary">${saveLabel}</button></div></form>`);
+  }
+  const lines = text => text.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+  function draftAsin(value, market) {
+    if(/^[a-z\d]{10}$/i.test(value)) return value.toUpperCase();
+    let url;
+    try { url=new URL(value); } catch {}
+    const host=hostByMarket[market];
+    const match=url?.pathname.match(/\/(?:dp|gp\/product|gp\/aw\/d)\/([a-z\d]{10})(?:\/|$)/i);
+    if(url?.protocol!=='https:' || url.port || url.username || url.password || ![host,'www.'+host].includes(url?.hostname)||!match) throw new Error('请检查 ASIN 或对应站点的商品链接：'+value);
+    return match[1].toUpperCase();
+  }
+  function updateDraft(body, market) {
+    const rows=[...body.keywords.map(value=>({kind:'keyword',value})),...body.asins.map(a=>({kind:'asin',value:draftAsin(a,body.marketplace)}))];
+    const all=ws.competitorTargets || (ws.competitorTargets=[]);
+    for(const row of rows) {
+      const existing=all.find(r=>r.product_id===productId && r.marketplace===body.marketplace && r.kind===row.kind && r.value.toLowerCase()===row.value.toLowerCase());
+      if(!existing) all.push({...row,id:uuid(),product_id:productId,marketplace:body.marketplace,postal_code:market.postal_code,label:row.kind==='asin'?body.label:'watch',active:true});
+    }
+    persist();
+  }
+  async function add() {
+    const pid=productId;
+    const markets=mode==='server'?(state.markets ||= (await api('/api/competitors/markets')).markets):Object.entries(previewLocations).map(([marketplace,[city,postal_code]])=>({marketplace,city,postal_code}));
+    if(view!=='ranking'||productId!==pid) return;
+    const marketOptions=markets.map(m=>`<option value="${e(m.marketplace)}" ${current().marketplace===m.marketplace?'selected':''}>${e([marketNames[m.marketplace]||m.marketplace,m.city,m.postal_code].filter(Boolean).join(' · '))}</option>`).join('');
+    openForm('添加监控对象',`<div class="form-row"><label class="field">站点与固定配送地<select name="marketplace">${marketOptions}</select></label><label class="field">ASIN 标签<select name="label"><option value="competitor">重点竞品</option><option value="own">自家商品</option><option value="watch">关注</option></select></label></div><label class="field">搜索词，每行一个<textarea name="keywords" rows="3" placeholder="indoor security camera"></textarea></label><label class="field">ASIN 或商品链接，每行一个<textarea name="asins" rows="3" placeholder="B0…"></textarea></label><small>${mode==='demo'?'草稿保存在当前浏览器。':'监控首次成功后建立基线，此后每 4 小时采集一次。'}</small>`,mode==='demo'?'保存草稿':'保存监控');
+    submit(async form=>{
+      const body={marketplace:form.marketplace.value,label:form.label.value,keywords:lines(form.keywords.value).map(k=>k.replace(/\s+/g,' ').toLowerCase()),asins:lines(form.asins.value)};
+      if(!body.keywords.length && !body.asins.length) throw new Error('请至少输入一个搜索词或 ASIN。');
+      if(body.keywords.length+body.asins.length>100 || body.keywords.some(k=>k.length>200)) throw new Error('每批最多 100 个对象，单个关键词限 200 个字符。');
+      let message='监控清单已保存';
+      if(mode==='server') {
+        const counts=await api(endpoint(pid,'targets'),{method:'POST',body:JSON.stringify(body)});
+        message=`已新增 ${counts.added} 项，已有 ${counts.existing} 项`;
+      } else {
+        updateDraft(body,markets.find(m=>m.marketplace===body.marketplace));
+      }
+      state.tab='targets'; state.target=''; state.offset=0;query='';$('#searchInput').value='';return message;
+    });
+  }
+  function submit(save) {
+    const form=$('#cmForm'), pid=productId;
+    form.addEventListener('submit',async ev=>{
+      ev.preventDefault();
+      const b=form.querySelector('[type=submit]');
+      if(b.disabled) return;
+      b.disabled=true;
+      try {
+        if(view!=='ranking'||productId!==pid) throw new Error('产品范围已变化，请重新打开表单。');
+        const message=await save(form.elements);
+        if(form.isConnected && $('#modal').open) closeModal();
+        invalidate(); render(); toast(message||'已保存');
+      } catch(error) {
+        form.querySelector('[role=alert]').textContent=error.message; b.disabled=false;
+      }
+    });
+  }
+  function review(c) {
+    const rev=c.review||{}, perm=state.data.permissions, pid=productId;
+    const people=ws.people.filter(p=>p.active!==false && (perm.admin||p.id===perm.person_id||p.id===rev.owner_id));
+    openForm('跟进变化',`<p>${e(c.value)} · ${e(fields[c.field]||c.field)} · ${date(c.observed_at)}</p><div class="form-row"><label class="field">跟进状态<select name="status">${Object.entries(reviews).map(([k,v])=>`<option value="${k}" ${rev.status===k?'selected':''}>${v}</option>`).join('')}</select></label><label class="field">负责人<select name="owner_id"><option value="">待分配</option>${people.map(p=>`<option value="${e(p.id)}" ${rev.owner_id===p.id?'selected':''}>${e(p.display_name)}</option>`).join('')}</select></label></div><label class="field">复核日期<input type="date" name="review_on" value="${e(rev.review_on||'')}"></label><label class="field">行动与复核结果<textarea rows="3" name="note" maxlength="2000">${e(rev.note)}</textarea></label>${perm.admin&&!rev.task_id?'<label><input type="checkbox" name="create_task"> 同时创建工作台任务</label>':''}`,'保存跟进');
+    submit(async form=>{
+      await api(endpoint(pid,`changes/${encodeURIComponent(c.id)}/review`),{method:'PUT',body:JSON.stringify({status:form.status.value,note:form.note.value.trim(),owner_id:form.owner_id.value||null,review_on:form.review_on.value||null,create_task:!!form.create_task?.checked})});
+      if(form.create_task?.checked) await refreshWorkspace(false);
+    });
+  }
+  async function audit(id) {
+    modal('跟进历史','<div id="cmAudit">正在读取操作记录…</div>');
+    const holder=$('#cmAudit');
+    try {
+      const {history}=await api(endpoint(productId,`changes/${encodeURIComponent(id)}/history`));
+      holder.innerHTML=history.length?history.map(row=>{
+        const after=row.after||{};
+        return `<article class="cm-run"><strong>${e(row.actor_name||'协作成员')} · ${date(row.created_at)}</strong><p>${e(reviews[after.status]||after.status)} · ${e(person(after.owner_id)?.display_name||'未分配')}${after.review_at?' · '+e(after.review_at)+' 复核':''}</p><p>${e(after.notes)}</p></article>`;
+      }).join(''):'尚无跟进操作。';
+    } catch(error) {holder.textContent=error.message;}
+  }
+  function sourceLinks(run) {
+    const host=hostByMarket[run.marketplace];
+    const pages=run.evidence?.pages || [];
+    if(!host || !Array.isArray(pages)) return '';
+    return pages.map((p,i)=>{
+      let url;
+      try {url=new URL(p.url);} catch {return '';}
+      if(url.protocol!=='https:' || url.port || url.username || url.password || ![host,'www.'+host].includes(url.hostname)) return '';
+      const name=pages.length>1?`打开来源页 · 第 ${i+1} 页`:'打开来源页';
+      return `<a class="btn" href="${e(url.href)}" target="_blank" rel="noopener noreferrer">${name}</a>`;
+    }).join(' ');
+  }
+  function runHtml(r) {
+    const data=r.data||{}, results=data.results;
+    const factHtml=Array.isArray(results)?`<div class="cm-search-results" data-pages="${e(data.pages)}"><label>查找 ASIN <input type="search" data-cm-asin maxlength="10" placeholder="输入目标 ASIN"></label><span role="status">已采集 ${e(data.pages)} 页 · ${results.length} 个结果</span><div class="table-wrap"><table class="task-table"><thead><tr><th>页</th><th>ASIN</th><th>自然位</th><th>广告位</th><th>标题</th></tr></thead><tbody>${results.map(x=>`<tr data-asin="${e(x.asin)}"><td>${e(x.page)}</td><td>${e(x.asin)}</td><td>${e(x.organic_rank??'—')}</td><td>${e(x.sponsored_rank??'—')}</td><td>${e(x.title||'—')}</td></tr>`).join('')}</tbody></table></div></div>`:`<dl class="cm-facts">${Object.entries(data).map(([k,v])=>`<div><dt>${e(fields[k]||k)}</dt><dd>${e(readable(v))}</dd></div>`).join('')}</dl>`;
+    return `<p>${date(r.observed_at)} · ${e(statuses[r.status]||r.status||'')} · ${e([r.value,marketText(r)].filter(Boolean).join(' · '))}</p>${r.error?`<div class="alert">${e(r.error)}</div>`:''}${factHtml}<div class="cm-source-links">${sourceLinks(r)}</div>${r.evidence?`<details class="cm-evidence"><summary>页面取证片段</summary><pre>${e(JSON.stringify(r.evidence,null,2))}</pre></details>`:''}`;
+  }
+  async function evidence(ids) {
+    const pid=productId;
+    modal('采集证据','<div id="cmEvidence" class="loading-state">正在读取已保存的证据…</div>','',true);
+    const holder=$('#cmEvidence');
+    try {
+      const entries=await Promise.all(ids.map(id=>api(endpoint(pid,'runs/'+encodeURIComponent(id)))));
+      if(!holder.isConnected||!$('#modal').open||productId!==pid) return;
+      holder.className='';
+      holder.innerHTML=entries.map((r,i)=>`<section class="cm-run">${entries.length>1?`<h3>${i?'本次观测':'上次观测'}</h3>`:''}${runHtml(r)}</section>`).join('');
+    } catch(error) {holder.textContent=error.message;}
+  }
+  document.addEventListener('submit',ev=>{
+    if(ev.target.id!=='cmTrendForm') return;
+    ev.preventDefault();trend.asin=ev.target.elements.asin.value.trim().toUpperCase();render();
+  });
+  document.addEventListener('input',ev=>{
+    if(!ev.target.matches('[data-cm-asin]')) return;
+    const box=ev.target.closest('.cm-search-results'), term=ev.target.value.trim().toUpperCase();
+    const rows=Array.from(box.querySelectorAll('tr[data-asin]'));
+    const found=rows.filter(row=>row.dataset.asin.includes(term)).length;
+    rows.forEach(row=>{row.hidden=!row.dataset.asin.includes(term);});
+    box.querySelector('[role=status]').textContent=found || term.length!==10 ? `匹配 ${found} 个结果 · 共采集 ${box.dataset.pages} 页` : `已采集的 ${box.dataset.pages} 页内未见该 ASIN`;
+  });
+  document.addEventListener('change', ev=>{
+    const el=ev.target.closest('[data-cm-filter]');
+    if(!el) return;
+    if(el.dataset.cmFilter==='days') state.days=Number(el.value);
+    else if(el.dataset.cmFilter==='queue') state.reviewState=el.value;
+    else state.target=el.value;
+    state.offset=0; render();
+  });
+  document.addEventListener('click', async ev=>{
+    const el=ev.target.closest('[data-cm]');
+    if(!el) return;
+    const action=el.dataset.cm, id=el.dataset.id;
+    try {
+      switch(action) {
+        case 'tab': state.tab=el.dataset.tab; state.offset=0;if(state.tab==='targets') state.target='';render();break;
+        case 'trend-retry': trend.key='';render();break;
+        case 'refresh': invalidate();render();break;
+        case 'login': await window.processUI.login();break;
+        case 'add': await add();break;
+        case 'cancel': closeModal();break;
+        case 'prev': state.offset=Math.max(0,state.offset-100);render();break;
+        case 'next': state.offset+=100;render();break;
+        case 'history': state.target=id;state.tab='runs';state.offset=0;render();break;
+        case 'toggle': {
+          const data=mode==='demo'?draftData():state.data;
+          const target=data.targets.find(t=>t.id===id);
+          if(!target) return;
+          el.disabled=true;
+          if(mode==='demo'){target.active=!target.active;persist();}
+          else await api(endpoint(productId,`targets/${encodeURIComponent(id)}`),{method:'PATCH',body:JSON.stringify({active:!target.active})});
+          invalidate();render();break;
+        }
+        case 'audit': await audit(id);break;
+        case 'run': await evidence([id]);break;
+        case 'compare': {
+          const change=state.data.changes.find(c=>c.id===id);
+          await evidence([change.previous_run_id,change.run_id].filter(Boolean));break;
+        }
+        case 'review': review(state.data.changes.find(c=>c.id===id));break;
+        case 'task': await openTask(id);break;
+      }
+    } catch(error) {el.disabled=false;toast(error.message);}
+  });
+  return {actions,page,invalidate,filters,summary};
+})();
