@@ -134,9 +134,16 @@ def _retry_after(value, now=None):
 
 def _check_http(page, response, message):
     status = response.status
+    retry_at = _retry_after(response.headers.get("retry-after")) if status in (429, 503) else None
+    # AWS WAF can serve its challenge with HTTP 202. Only its documented
+    # action values identify a gate independently of the visible page.
+    marker = response.headers.get("x-amzn-waf-action")
+    action = marker.strip().lower() if isinstance(marker, str) else None
+    if action in {"challenge", "captcha"}:
+        raise CollectionError(f"站点要求 AWS WAF 验证（{action}）", "challenge",
+                              http_status=status, retry_after_at=retry_at)
     if status < 400:
         return
-    retry_at = _retry_after(response.headers.get("retry-after")) if status in (429, 503) else None
     if status == 403:
         raise CollectionError("站点拒绝当前访问", "challenge", http_status=status)
     # A boilerplate developer contact in an HTML comment is also present on

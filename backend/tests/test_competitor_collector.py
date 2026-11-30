@@ -167,6 +167,37 @@ class CollectorTests(unittest.TestCase):
                       "Sun, 77 Nov 1994 08:49:37 GMT", "Sun, 06 Nov 1994 08:49:37 GMT ignored"):
             self.assertIsNone(_retry_after(value, now))
 
+    def test_explicit_waf_challenge_ends_slot_even_on_http_202(self):
+        target = "https://www.amazon.com/s?k=speaker&page=1"
+        for status, action in ((202, "challenge"), (405, "captcha"), (429, "captcha"), (503, "challenge")):
+            with self.subTest(status=status, action=action):
+                page = Mock(url=target)
+                page.goto.return_value.status = status
+                page.goto.return_value.headers = {"x-amzn-waf-action": action, "retry-after": "60"}
+                with self.assertRaises(CollectionError) as caught:
+                    _collect_pages(page, "US", "keyword", "speaker", "10001")
+                error = caught.exception
+                self.assertEqual((error.code, error.http_status, error.retryable), ("challenge", status, False))
+                self.assertEqual(error.partial_evidence["reason_code"], "challenge")
+                self.assertIn(f"AWS WAF 验证（{action}）", str(error))
+                self.assertEqual(error.retry_after_at is not None, status in (429, 503))
+                page.goto.assert_called_once()
+                page.locator.assert_not_called()
+
+    def test_unmarked_202_and_503_keep_existing_http_semantics(self):
+        target = "https://www.amazon.com/s?k=speaker&page=1"
+        for headers in ({}, {"x-amzn-waf-action": "unknown"}, Mock()):
+            page = Mock(url=target)
+            response = page.goto.return_value
+            response.headers = headers
+            response.status = 202
+            page.evaluate.return_value = None
+            self.assertEqual(_open(page, target, "www.amazon.com"), 202)
+            response.status = 503
+            with self.assertRaises(CollectionError) as error:
+                _open(page, target, "www.amazon.com")
+            self.assertEqual((error.exception.code, error.exception.retryable), ("service_unavailable", True))
+
     def test_response_on_other_host_cannot_set_retry_policy(self):
         for origin in ("https://example.org/", "http://www.amazon.com/", "https://www.amazon.com:444/"):
             page = Mock(url=origin)
