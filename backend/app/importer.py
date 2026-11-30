@@ -8,7 +8,7 @@ from decimal import Decimal, InvalidOperation
 SCHEMAS = {
     "sales": {
         "required": ["date", "sku", "units_ordered", "ordered_revenue"],
-        "optional": ["asin", "currency"],
+        "optional": ["asin", "currency", "day_complete", "sessions", "buy_box_percentage"],
     },
     "advertising": {
         "required": ["date", "campaign_name", "impressions", "clicks", "spend", "sales", "orders"],
@@ -103,6 +103,15 @@ def parse_csv(import_type: str, raw: bytes, default_currency: str = 'USD') -> tu
                 item.update(sku=source["sku"], asin=source.get("asin") or None,
                             units_ordered=_integer(source["units_ordered"], "units_ordered"),
                             ordered_revenue=_decimal(source["ordered_revenue"], "ordered_revenue"))
+                complete = source.get('day_complete', '').lower()
+                if complete not in ('', 'true', 'false', '1', '0'):
+                    raise ValueError('day_complete must be true or false')
+                item['day_complete'] = complete in ('1','true')
+                item['sessions'] = _integer(source['sessions'],'sessions') if source.get('sessions') else None
+                box = _decimal(source['buy_box_percentage'],'buy_box_percentage',4) if source.get('buy_box_percentage') else None
+                if box is not None and box > 100:
+                    raise ValueError('buy_box_percentage must be between 0 and 100')
+                item['buy_box_percentage'] = box
             elif import_type == "advertising":
                 item.update(campaign_name=source["campaign_name"], entity_name=source.get("entity_name", ""),
                             impressions=_integer(source["impressions"], "impressions"),

@@ -1,7 +1,7 @@
 import json
 import hashlib
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -13,6 +13,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, field_validator
 from psycopg.types.json import Jsonb
 
+from .sales_monitor import router as sales_monitor_router, queue_dates, board_data
 from .agent import analyze_product
 from .context import PageId, build_context, resolve_scope
 from .db import connection
@@ -36,6 +37,7 @@ async def lifespan(app):
 
 
 app = FastAPI(title="Amazon Operations Agent API", version="0.5.0",lifespan=lifespan)
+app.include_router(sales_monitor_router)
 app.include_router(workspace_router)
 app.include_router(auth_router)
 app.include_router(process_router)
@@ -46,7 +48,7 @@ app.include_router(data_router)
 @app.middleware('http')
 async def private_process_responses(request, call_next):
     response = await call_next(request)
-    if request.url.path.startswith(('/api/process', '/api/workflow-auth', '/api/approvals','/api/integrations')) or any(part in request.url.path for part in ('/analytics','/imports','/operating-summary','/records')):
+    if request.url.path.startswith(('/api/sales-monitor', '/api/process', '/api/workflow-auth', '/api/approvals','/api/integrations')) or any(part in request.url.path for part in ('/analytics','/imports','/operating-summary','/records')):
         response.headers['Cache-Control'] = 'no-store'
     return response
 app.add_middleware(
@@ -311,7 +313,7 @@ def decide_task_approval(task_id: UUID, body: ApprovalDecision, actor=Depends(re
 
 
 TEMPLATES = {
-    "sales": "date,sku,asin,units_ordered,ordered_revenue,currency\n2026-11-14,G11-US,B0GXZ848Q1,3,299.97,USD\n",
+    "sales": "date,sku,asin,units_ordered,ordered_revenue,currency,day_complete,sessions,buy_box_percentage\n2026-11-14,G11-US,B0GXZ848Q1,3,299.97,USD,false,,\n",
     "advertising": "date,campaign_name,entity_name,impressions,clicks,spend,sales,orders,currency\n2026-11-14,G11-SP-AUTO,close-match,1200,18,22.50,99.99,1,USD\n",
     "inventory": "date,sku,asin,fulfillable,reserved,inbound,unsellable\n2026-11-14,G11-US,B0GXZ848Q1,240,12,480,2\n",
     "costs": "date,sku,product_cost,first_mile_cost,fba_fee,referral_fee,other_cost,currency\n2026-11-14,G11-US,28.50,3.20,8.40,15.00,1.20,USD\n",
@@ -333,7 +335,7 @@ async def import_operating_data(product_id: UUID, import_type: str = Form(...), 
     if len(raw) > 10 * 1024 * 1024:
         raise HTTPException(413, "CSV file is limited to 10 MB")
     with connection() as conn:
-        product=conn.execute("SELECT sku,asin,currency FROM products WHERE id=%s", (product_id,)).fetchone()
+        product=conn.execute("SELECT sku,asin,currency,business_timezone FROM products WHERE id=%s", (product_id,)).fetchone()
         if not product:
             raise HTTPException(404, "Product not found")
         try:
@@ -350,6 +352,8 @@ async def import_operating_data(product_id: UUID, import_type: str = Form(...), 
                 raise HTTPException(422, 'SKU belongs to a different product')
             if row.get('asin') and allowed_asins and row['asin'] not in allowed_asins:
                 raise HTTPException(422, 'ASIN belongs to a different product')
+            if row.get('day_complete') and row['date'] >= datetime.now(ZoneInfo(product['business_timezone'])).date():
+                raise HTTPException(422, '只有已结束的业务日可标记为完整')
             if import_type!='inventory' and row.get('currency')!=product['currency']:
                 raise HTTPException(422, 'Currency must match product currency')
         import_row = conn.execute(
@@ -367,10 +371,13 @@ async def import_operating_data(product_id: UUID, import_type: str = Form(...), 
                 ' AND '.join(k+'=%s' for k in key_fields),(product_id,row['date'],*(row.get(k,'') for k in key_fields))).fetchone()
             if previous:previous_rows.append(dict(previous))
             if import_type == "sales":
-                conn.execute("""INSERT INTO sales_daily VALUES(%s,%s,%s,%s,%s,%s,%s,%s)
+                conn.execute("""INSERT INTO sales_daily(product_id,sale_date,sku,asin,units_ordered,ordered_revenue,currency,
+                    import_id,day_complete,sessions,buy_box_percentage) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     ON CONFLICT(product_id,sale_date,sku) DO UPDATE SET asin=EXCLUDED.asin,units_ordered=EXCLUDED.units_ordered,
-                    ordered_revenue=EXCLUDED.ordered_revenue,currency=EXCLUDED.currency,import_id=EXCLUDED.import_id""",
-                    (product_id,row["date"],row["sku"],row["asin"],row["units_ordered"],row["ordered_revenue"],row["currency"],import_row["id"]))
+                    ordered_revenue=EXCLUDED.ordered_revenue,currency=EXCLUDED.currency,import_id=EXCLUDED.import_id,
+                    day_complete=EXCLUDED.day_complete,sessions=EXCLUDED.sessions,buy_box_percentage=EXCLUDED.buy_box_percentage""",
+                    (product_id,row["date"],row["sku"],row["asin"],row["units_ordered"],row["ordered_revenue"],row["currency"],import_row["id"],
+                     row["day_complete"],row["sessions"],row["buy_box_percentage"]))
             elif import_type == "advertising":
                 conn.execute("""INSERT INTO ad_performance_daily VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     ON CONFLICT(product_id,report_date,campaign_name,entity_name) DO UPDATE SET impressions=EXCLUDED.impressions,
@@ -388,6 +395,8 @@ async def import_operating_data(product_id: UUID, import_type: str = Form(...), 
                     first_mile_cost=EXCLUDED.first_mile_cost,fba_fee=EXCLUDED.fba_fee,referral_fee=EXCLUDED.referral_fee,
                     other_cost=EXCLUDED.other_cost,currency=EXCLUDED.currency,import_id=EXCLUDED.import_id""",
                     (product_id,row["date"],row["sku"],row["product_cost"],row["first_mile_cost"],row["fba_fee"],row["referral_fee"],row["other_cost"],row["currency"],import_row["id"]))
+        if import_type in ('sales', 'inventory'):
+            queue_dates(conn, product_id, min(row['date'] for row in rows), max(row['date'] for row in rows))
         conn.execute('INSERT INTO operating_csv_artifacts(import_id,product_id,content_sha256,normalized_rows,previous_rows,actor_id) VALUES(%s,%s,%s,%s,%s,%s)',
             (import_row['id'],product_id,hashlib.sha256(raw).hexdigest(),Jsonb(_json(rows)),Jsonb(_json(previous_rows)),actor['id']))
         _audit(conn,actor,'data_import',import_row['id'],'imported',after={'product_id':str(product_id),
@@ -488,6 +497,17 @@ async def agent_chat(body: AgentChatRequest,actor=Depends(require_user)):
         if not product:
             raise HTTPException(404, "Product not found")
         context = build_context(conn, body.product_id, scope, body.filters)
+        if scope == 'salesmonitor':
+            try:
+                monitor_day = date.fromisoformat(body.filters['monitor_day']) if body.filters.get('monitor_day') else None
+            except (ValueError,TypeError):
+                raise HTTPException(422, '销量巡检日期需为 YYYY-MM-DD') from None
+            context['sales_monitor'] = board_data(conn,body.product_id,body.filters.get('monitor_sku') or None,monitor_day,
+                                                  28 if body.filters.get('monitor_days') == 28 else 7)
+            monitored = context['sales_monitor']['products']
+            if monitored:
+                context['as_of'] = monitored[0]['end']
+            context['evidence_guide'] = '按 SKU 区分业务异常、缺报和历史不足。列出排查证据、对照日和应打开的板块。根因结论需引用运营复盘中的核实记录。'
         if scope in {'dashboard','global','shop','listing','ads','inventory','calendar','finance','service','compliance','agent'}:
             try:
                 start=date.fromisoformat(body.filters['start_date']) if body.filters.get('start_date') else None

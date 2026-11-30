@@ -457,6 +457,19 @@ def load_product_analytics(conn,product_id,start_date=None,end_date=None):
     for kind in records:
         date_key=queries[kind][1]
         records[kind]=[r for r in records[kind] if not authoritative.get((kind,r[date_key]))]
+    if any(r.get('day_complete') for r in records['sales']):
+        # A SKU-level confirmation can support the shared daily rate only when the full roster is accounted for.
+        expected = {m['sku'] for m in conn.execute(
+            'SELECT DISTINCT sku FROM operating_product_mappings WHERE product_id=%s', (product_id,))}
+        if product.get('sku'):
+            expected.add(product['sku'])
+        confirmed = {}
+        for row in records['sales']:
+            confirmed.setdefault(row['sale_date'], {})[row['sku']] = row['day_complete']
+        full_csv_days = [day.isoformat() for day, skus in confirmed.items() if expected == skus.keys() and all(skus.values())]
+        coverage['sales']['complete_days'].extend(full_csv_days)
+        if full_csv_days and coverage['sales']['source'] == 'api':
+            coverage['sales']['source'] = 'api+csv'
     for row in api_rows:
         if not authoritative.get((row['dataset'],row['fact_date'])):continue
         payload=dict(row['payload'],product_id=str(product_id),source='api',source_id=str(row['source_job_id']),

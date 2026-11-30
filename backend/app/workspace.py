@@ -224,6 +224,11 @@ def add_event(body:EventBody):
         raise HTTPException(422,'End date must not precede start date')
     with connection() as conn:
         row=conn.execute('INSERT INTO operating_events(product_id,title,event_type,start_date,end_date,owner_id,notes) VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING *',(body.product_id,body.title,body.event_type,body.start_date,body.end_date,body.owner_id,body.notes)).fetchone()
+        if body.event_type == 'promotion':
+            conn.execute("""UPDATE sales_monitor_schedule SET dirty_from=least(dirty_from,%s::date),
+                dirty_through=greatest(dirty_through,least(checked_through,%s::date + 1)),
+                next_run_at=now() WHERE product_id=%s AND checked_through >= %s""",
+                (body.start_date,body.end_date or body.start_date,body.product_id,body.start_date))
         conn.commit()
     return row
 

@@ -8,11 +8,13 @@ import json
 import logging
 import os
 import threading
+import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 from psycopg.types.json import Jsonb
 
+from .sales_monitor import queue_dates, discover_products, run_one_due
 from .db import connection
 from .data_automation import ACTIVE, ERRORS, SyncRequest, _json, enqueue_sync
 
@@ -187,6 +189,11 @@ def publish_batch(job,batch):
                     ON CONFLICT(connection_id,product_id,dataset,fact_date,natural_key) DO UPDATE SET payload=EXCLUDED.payload,
                     source_job_id=EXCLUDED.source_job_id,artifact_id=EXCLUDED.artifact_id,fetched_at=now()''',
                     (source['id'],row['product_id'],row['dataset'],row['day'],row['natural_key'],Jsonb(row['payload']),job['id'],artifact['id']))
+            affected = {}
+            for partition in coverage:
+                affected.setdefault(partition['product_id'], []).append(date.fromisoformat(str(partition['day'])))
+            for pid, days in sorted(affected.items()):
+                queue_dates(conn, pid, min(days), max(days))
         if batch.pending:
             delay=max(5,min(900,int(batch.retry_after or 30)))
             conn.execute("""UPDATE operating_sync_jobs SET status='waiting',checkpoint=%s,warnings=%s,
@@ -256,7 +263,21 @@ class SyncWorker:
             self.stop_event.wait(5)
 
     def run(self):
+        discover_at = 0
+        monitor_at = 0
         while not self.stop_event.is_set():
+            try:
+                tick = time.monotonic()
+                if tick >= discover_at:
+                    with connection() as conn:
+                        discover_products(conn)
+                    discover_at = tick + 60
+                if tick >= monitor_at:
+                    monitor_at = tick + (1 if run_one_due() else 15)
+            except Exception as exc:
+                logger.warning('Sales monitor scheduler unavailable (%s)', type(exc).__name__)
+                monitor_at = time.monotonic() + 30
+
             try:
                 schedule_due();job=claim_job()
                 if job:

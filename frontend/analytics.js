@@ -139,5 +139,10 @@ window.analyticsUI=(()=>{
  document.addEventListener('change',event=>{const el=event.target;if(el.name==='provider'&&el.closest('#analyticsConnectionForm')&&!el.closest('form').dataset.id)el.closest('form').elements.lookback_days.value=el.value==='ads_sp'?14:7;});
  document.addEventListener('submit',async event=>{const form=event.target;if(form.id==='analyticsRangeForm'){event.preventDefault();if(!form.reportValidity())return;const values=Object.fromEntries(new FormData(form));if(values.start>values.end)return notify('开始日期不能晚于结束日期');state.range={start:values.start,end:values.end,custom:true,days:null};invalidate();await refresh();}else if(form.id==='analyticsConnectionForm'){event.preventDefault();await saveConnection(form);}else if(form.id==='analyticsPolicyForm'){event.preventDefault();await savePolicy(form);}});
  document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(state.timer);state.timer=null;}else if(active())refresh({forceAuth:true});});
- return {render,renderConnections,renderRecords,mount,refresh,invalidate,getPeriod:()=>{ensureScope();return {start_date:state.range.start,end_date:state.range.end};}};
+ function setRange(start,end){
+  const previous={...state.range};
+  state.range={start,end,custom:true,days:null};invalidate();
+  return ()=>{state.range=previous;invalidate();};
+ }
+ return {setRange,render,renderConnections,renderRecords,mount,refresh,invalidate,getPeriod:()=>{ensureScope();return {start_date:state.range.start,end_date:state.range.end};}};
 })();

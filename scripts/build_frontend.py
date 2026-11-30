@@ -9,5 +9,7 @@ for p in out.iterdir():
     else:p.unlink()
 for name in ('index.html','styles.css','app.js','batch-planning.js','analytics.js','analytics.css','deliverables.js','process.js','process.css','approvals.js','approvals.css','approval-templates.json','catalog.json'):
     shutil.copy2(root/'frontend'/name,out/name)
+for name in ('sales-monitor.js','sales-monitor.css'):
+    shutil.copy2(root/'frontend'/name,out/name)
 shutil.copytree(root/'frontend'/'templates',out/'templates')
 print('Static workspace prepared in dist/')
