@@ -127,6 +127,33 @@ class CollectorTests(unittest.TestCase):
                         self.assertEqual(run['data']['results'][-1]['organic_rank'], depth)
                         self.assertEqual(run['data']['results'][-2]['sponsored_rank'], depth)
 
+    def test_direct_query_503_stops_at_target_and_records_stage(self):
+        page = Mock()
+        page.goto.return_value.status = 503
+        page.goto.return_value.body.return_value = b"<!-- automated access --> <main>Unavailable</main>"
+        with patch("app.competitor_collector._apply_postal") as postal, self.assertRaises(CollectionError) as failure:
+            _collect_pages(page, "US", "keyword", "mixing bowl", "10001", 17)
+        error = failure.exception
+        target = "https://www.amazon.com/s?k=mixing+bowl&page=1"
+        page.goto.assert_called_once_with(target, wait_until="domcontentloaded", timeout=35000)
+        postal.assert_not_called()
+        self.assertFalse(error.retryable)
+        self.assertEqual((error.code, error.http_status), ("challenge", 503))
+        self.assertEqual(error.partial_evidence["completed_pages"], 0)
+        self.assertIn("搜索第 1 页 · 打开目标页（HTTP 503）", str(error))
+
+    def test_direct_target_only_reloaded_when_postal_needs_setting(self):
+        url = "https://www.amazon.com/dp/" + FIRST
+        for labels, expected_calls in ((["New York 10001"], 1), (["New York 11001", "New York 10001"], 2)):
+            page = Mock()
+            page.locator.return_value.inner_text.side_effect = labels
+            page.content.return_value = f'<span id="productTitle">Bowl</span><input id="ASIN" value="{FIRST}">'
+            with patch("app.competitor_collector._open", return_value=200) as opened, patch("app.competitor_collector._apply_postal") as postal:
+                observed = _collect_pages(page, "US", "asin", FIRST, "10001")
+            self.assertEqual(observed["evidence"]["pages"][0]["http_status"], 200)
+            self.assertEqual([call.args[1] for call in opened.call_args_list], [url] * expected_calls)
+            self.assertEqual(postal.call_count, expected_calls - 1)
+
     def test_invalid_depth_is_rejected_before_browser(self):
         for value in (0, 18, True, "17"):
             with self.subTest(value=value), self.assertRaises(CollectionError):
@@ -143,6 +170,19 @@ class CollectorTests(unittest.TestCase):
         self.assertIsNone(data['coupon'])
         with self.assertRaisesRegex(CollectionError, "ASIN"):
             _product(product, SECOND, "DE")
+
+    def test_english_locale_prices_on_amazon_de_cards_and_detail_page(self):
+        price = '<span class="a-price"><span class="a-offscreen">€1,234.56</span></span>'
+        display = card(FIRST, "Desk laptop", price) + '<span class="s-pagination-disabled s-pagination-next"></span>'
+        product = f'<div id="productTitle">Desk laptop</div><input id="ASIN" value="{FIRST}"><div id="corePrice_feature_div">{price}</div>'
+        for lang, expected in [('en-GB', '1234.56'), ('de-DE', None), ('', None)]:
+            with self.subTest(lang=lang):
+                rows = _search_page(f'<html lang="{lang}"><body>{display}</body></html>', 1, 0, 0, 'DE')[0]
+                data, _ = _product(f'<html lang="{lang}"><body>{product}</body></html>', FIRST, 'DE')
+                self.assertEqual((rows[0]['price'], rows[0]['currency']), (expected, 'EUR'))
+                self.assertEqual(data['price'], expected)
+        self.assertIsNone(_price('€12.99–€19.99', 'DE', 'en'))
+        self.assertIsNone(_price('€12,34.56', 'DE', 'en'))
 
     def test_price_requires_clear_denomination_and_single_local_amount(self):
         self.assertEqual(_currency("99,99 US$", "DE"), "USD")

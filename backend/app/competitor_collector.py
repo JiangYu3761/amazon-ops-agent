@@ -9,17 +9,19 @@ from lxml import etree, html
 from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout, sync_playwright
 
 from .competitor_regions import MARKETS
+from .competitor_tls import system_tls
 
 
 class CollectionError(Exception):
     """A page cannot supply a comparable observation for this collection slot."""
 
-    def __init__(self, message, code="parse_error", retryable=False, partial_evidence=None):
+    def __init__(self, message, code="parse_error", retryable=False, partial_evidence=None, http_status=None):
         super().__init__(message)
         self.public_message = message
         self.code = code
         self.retryable = retryable
         self.partial_evidence = partial_evidence
+        self.http_status = http_status
 
 
 LOCALES = {"US": "en-US", "CA": "en-CA", "UK": "en-GB", "DE": "de-DE", "JP": "ja-JP"}
@@ -81,27 +83,51 @@ def _confirmed(response, origin, postal):
         return False
 
 
+def _page_gate(page):
+    # A challenge can return a valid 200 document on the requested URL.
+    # Inspect only the published page. There is no click or form submission.
+    return page.evaluate("""() => {
+        const captcha = document.querySelector('#captchacharacters, form[action*="validateCaptcha"], input[name="cvf_captcha_input"]');
+        if (captcha) return '页面要求人机验证';
+        if (document.querySelector('[data-component-type="s-search-result"], #noResultsTitle, #productTitle')) return null;
+        const title = document.title.trim().toLowerCase();
+        const text = (document.body?.innerText || '').slice(0, 5000).toLowerCase();
+        if (/robot check|captcha|automated access|verify (that )?you are (a )?human|enter the characters you see/.test(title + ' ' + text))
+            return '页面显示机器人验证提示';
+        if (/access denied|request blocked|zugriff verweigert/.test(title + ' ' + text))
+            return '页面显示站点拒绝访问提示';
+        const buttons = document.querySelectorAll('button, input[type="submit"], a[role="button"], .a-button-text');
+        for (const button of buttons) {
+            const label = (button.value || button.innerText || '').trim().toLowerCase();
+            if (/^(continue shopping|weiter einkaufen|ショッピングを続ける|continuer vos achats)$/.test(label))
+                return '页面显示 Continue shopping 验证提示';
+        }
+        return null;
+    }""")
+
+
 def _open(page, url, host):
     response = page.goto(url, wait_until="domcontentloaded", timeout=35000)
     if response and response.status in (403, 429, 503):
-        text = page.content()[:300000].casefold()
+        # The denial notice may be in a response comment preceding the HTML
+        # document. Chromium's serialized DOM omits that comment on some pages.
+        text = response.body()[:300000].decode("utf-8", errors="replace").casefold()
         if response.status == 403 or any(msg in text for msg in (
                 "automated access", "robot check", "enterthecharacters", "enter the characters",
                 "validatecaptcha", "automatisierten zugriff")):
-            raise CollectionError(f"站点拒绝当前访问（HTTP {response.status}）", "challenge")
+            raise CollectionError("站点拒绝当前访问", "challenge", http_status=response.status)
     if response is None or response.status >= 400:
         status = response.status if response else 0
-        raise CollectionError(f"页面请求失败（HTTP {status or '无响应'}）", "http_error", status >= 500 or status == 429 or not status)
+        raise CollectionError("页面请求失败", "http_error", status >= 500 or status == 429 or not status, http_status=status or None)
     if urlsplit(page.url).hostname != host:
-        raise CollectionError("页面跳转至其他站点", "page_mismatch")
-    if page.locator('#captchacharacters, form[action*="validateCaptcha"], input[name="cvf_captcha_input"]').count():
-        raise CollectionError("页面要求人机验证", "challenge")
+        raise CollectionError("页面跳转至其他站点", "page_mismatch", http_status=response.status)
+    gate = _page_gate(page)
+    if gate:
+        raise CollectionError(gate, "challenge", http_status=response.status)
+    return response.status
 
 
 def _apply_postal(page, host, market, postal):
-    label = page.locator(LOCATION)
-    if _location_matches(label.inner_text(), postal, market, False):
-        return False
     page.locator("#nav-global-location-popover-link").click()
     page.locator("#GLUXZipUpdateInput, #GLUXZipUpdateInput_0").first.wait_for(state="visible")
     first = page.locator("#GLUXZipUpdateInput_0")
@@ -123,7 +149,10 @@ def _apply_postal(page, host, market, postal):
     try:
         with page.expect_response(address_change, timeout=12000) as update:
             page.locator("#GLUXZipUpdate input, #GLUXZipUpdate button, #GLUXZipUpdate:visible").last.click()
-        accepted = _confirmed(update.value, host, postal)
+        response = update.value
+        if response.status >= 400:
+            raise CollectionError("配送地表单提交失败", "location_unverified", http_status=response.status)
+        accepted = _confirmed(response, host, postal)
     except BrowserTimeout:
         # Layouts can use another form action. The target page must then show
         # the complete requested postcode before it can produce any observation.
@@ -232,7 +261,7 @@ def _exact_review_count(text):
     return None
 
 
-def _card_fields(card, asin, market):
+def _card_fields(card, asin, market, language):
     price = _first_text(card, f".//*[{_class('a-price')} and not({_class('a-text-price')}) "
                         f"and not(@data-a-strike='true')]//*[{_class('a-offscreen')}]")
     currency = _currency(price, market)
@@ -270,7 +299,7 @@ def _card_fields(card, asin, market):
             bought = label.strip()
             break
     return {"url": f"https://{MARKETS[market]['domain']}/dp/{asin}", "image": image,
-            "display_price": price, "currency": currency, "price": _price(price, market) if currency else None,
+            "display_price": price, "currency": currency, "price": _price(price, market, language) if currency else None,
             "list_price_text": _first_text(card, f".//*[{_class('a-price')} and "
                                            f"({_class('a-text-price')} or @data-a-strike='true')]//*[{_class('a-offscreen')}]"),
             "rating": _rating_value(rating, market), "rating_text": rating,
@@ -315,6 +344,7 @@ def _has_next(doc, page_number, distinct_products):
 
 def _search_page(markup, page_number, organic, sponsored, market="US"):
     doc = _document(markup)
+    language = doc.xpath('string(/html/@lang)')
     cards = doc.xpath("//*[@data-component-type='s-search-result']")
     page_evidence = {
         "result_summary": _first_text(doc, "//*[@data-component-type='s-result-info-bar']"),
@@ -347,7 +377,7 @@ def _search_page(markup, page_number, organic, sponsored, market="US"):
             organic += 1
         results.append({"asin": asin, "title": title, "page": page_number, "position": index,
                         "organic_rank": None if is_ad else organic,
-                        "sponsored_rank": sponsored if is_ad else None, **_card_fields(card, asin, market)})
+                        "sponsored_rank": sponsored if is_ad else None, **_card_fields(card, asin, market, language)})
         items.append({"position": index, "asin": asin, "title": title, "sponsored": is_ad,
                       "card_html": _public_markup(card, market, asin)})
 
@@ -375,7 +405,7 @@ def _currency(value, market):
     return None
 
 
-def _price(value, market):
+def _price(value, market, language=""):
     if not value:
         return None
     # Reject ranges, unrecognised grouping and mixed decimal conventions.
@@ -384,6 +414,11 @@ def _price(value, market):
         return None
     number = numbers[0]
     if market == "DE":
+        # Amazon.de can render en-GB prices. Accept that locale's explicit
+        # two-decimal amounts only when the captured document declares English.
+        if (language.lower().split("-")[0] == "en"
+                and re.fullmatch(r"(?:\d+|\d{1,3}(?:,\d{3})+)\.\d{2}", number)):
+            return number.replace(",", "")
         pattern = r"(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d{2})?"
         return number.replace(".", "").replace(",", ".") if re.fullmatch(pattern, number) else None
     pattern = r"(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?"
@@ -420,7 +455,7 @@ def _product(markup, requested, market):
                       "[.//span[contains(@class,'a-text-bold')][contains(.,'Best Sellers Rank') or contains(.,'Bestseller-Rang') or contains(.,'売れ筋ランキング')]]",
                       "//tr[th[contains(.,'Best Sellers Rank') or contains(.,'Bestseller-Rang') or contains(.,'売れ筋ランキング')]]/td")
     currency = _currency(price_text, market)
-    data = {"asin": requested, "title": title, "price": _price(price_text, market) if currency else None,
+    data = {"asin": requested, "title": title, "price": _price(price_text, market, doc.xpath('string(/html/@lang)')) if currency else None,
             "currency": currency,
             "coupon": _first_text(doc, "//*[starts-with(@id,'couponText')]",
                                   "//*[starts-with(@id,'couponBadge')]/parent::*"),
@@ -451,7 +486,17 @@ def collect(marketplace, kind, value, postal_code, max_pages=3):
                 context = browser.new_context(locale=LOCALES[marketplace], viewport={"width": 1440, "height": 960})
                 page = context.new_page()
                 page.set_default_timeout(10000)
-                return _collect_pages(page, marketplace, kind, value, postal_code, max_pages)
+                with system_tls(page, MARKETS[marketplace]["domain"]) as failures:
+                    try:
+                        return _collect_pages(page, marketplace, kind, value, postal_code, max_pages)
+                    except (CollectionError, BrowserError) as exc:
+                        if failures:
+                            message, retryable = next(reversed(failures.values()))
+                            evidence = getattr(exc, "partial_evidence", None)
+                            stage = (evidence or {}).get("stage")
+                            raise CollectionError(f"{stage}：{message}" if stage else message, "browser_error",
+                                                  retryable, evidence) from exc
+                        raise
     except BrowserError as exc:
         raise _browser_failure(exc) from exc
 
@@ -470,8 +515,7 @@ def _browser_failure(exc):
 def _collect_pages(page, marketplace, kind, value, postal_code, max_pages=3):
     host = MARKETS[marketplace]["domain"]
     base = f"https://{host}"
-    _open(page, base + "/", host)
-    accepted = _apply_postal(page, host, marketplace, postal_code)
+    accepted = False
     pages, results = [], []
     seen_pages = set()
     organic = sponsored = 0
@@ -479,19 +523,37 @@ def _collect_pages(page, marketplace, kind, value, postal_code, max_pages=3):
     try:
         for number in range(1, page_limit + 1):
             path = "/s?" + urlencode({"k": value, "page": number}) if kind == "keyword" else "/dp/" + value
-            _open(page, base + path, host)
+            page_name = f"搜索第 {number} 页" if kind == "keyword" else "ASIN 商品页"
+            stage = page_name + " · 打开目标页"
+            status = None
+            status = _open(page, base + path, host)
+            stage = page_name + " · 读取配送地"
             label = page.locator(LOCATION).inner_text()
+            if number == 1 and not _location_matches(label, postal_code, marketplace, False):
+                stage = page_name + " · 设置配送邮编"
+                accepted = _apply_postal(page, host, marketplace, postal_code)
+                stage = page_name + " · 设置配送地后重载目标页"
+                status = None
+                status = _open(page, base + path, host)
+                stage = page_name + " · 确认配送邮编"
+                label = page.locator(LOCATION).inner_text()
             if not _location_matches(label, postal_code, marketplace, accepted):
                 raise CollectionError("页面配送地与目标邮编不符或无法核实", "location_unverified")
-            evidence = {"url": base + path, "delivery_location": label.strip(), "requested_postal_code": postal_code}
+            evidence = {"url": base + path, "delivery_location": label.strip(), "requested_postal_code": postal_code,
+                        "http_status": status}
             if kind == "asin":
+                stage = page_name + " · 加载商品标题"
                 page.locator("#productTitle").wait_for()
+                stage = page_name + " · 核实 ASIN 与商品字段"
                 data, detail = _product(page.content(), value, marketplace)
                 return {"data": data, "evidence": {"pages": [{**evidence, **detail}]}}
+            stage = page_name + " · 核对搜索词与页码"
             params = parse_qs(urlsplit(page.url).query)
             if params.get("k") != [value] or params.get("page", ["1"]) != [str(number)]:
                 raise CollectionError("搜索词或页码与请求不符", "page_mismatch")
+            stage = page_name + " · 加载商品卡"
             page.locator('[data-component-type="s-search-result"], [data-component-type="s-search-no-results"], #noResultsTitle').first.wait_for(state="attached")
+            stage = page_name + " · 解析商品卡与分页"
             rows, items, more, search_evidence = _search_page(page.content(), number, organic, sponsored, marketplace)
             page_asins = tuple(row["asin"] for row in rows)
             if page_asins in seen_pages:
@@ -505,11 +567,27 @@ def _collect_pages(page, marketplace, kind, value, postal_code, max_pages=3):
                 break
     except (CollectionError, BrowserError) as exc:
         failure = exc if isinstance(exc, CollectionError) else _browser_failure(exc)
-        if pages:
-            failure.partial_evidence = {"pages": pages, "results": results, "completed_pages": len(pages),
-                                        "failed_page": number, "requested_pages": page_limit}
-        if failure is exc:
-            raise
-        raise failure from exc
+        status = failure.http_status or status
+        prefix = f"{stage}（HTTP {status}）" if status else stage
+        evidence = {"stage": stage, "http_status": status, "url": base + path, "requested_postal_code": postal_code,
+                    "pages": pages, "results": results, "completed_pages": len(pages),
+                    "failed_page": number, "requested_pages": page_limit}
+        if status == 200:
+            # Only presence/counts are stored. Late rendering can reveal an
+            # interstitial after the response's initial DOM was inspected.
+            try:
+                evidence["elements"] = page.evaluate("""() => ({
+                    search_cards: document.querySelectorAll('[data-component-type="s-search-result"]').length,
+                    product_title_present: !!document.querySelector('#productTitle'),
+                    delivery_label_present: !!document.querySelector('#glow-ingress-line2'),
+                    delivery_control_present: !!document.querySelector('#nav-global-location-popover-link')
+                })""")
+                if isinstance(exc, BrowserTimeout):
+                    gate = _page_gate(page)
+                    if gate:
+                        failure = CollectionError(gate, "challenge")
+            except BrowserError:
+                pass
+        raise CollectionError(f"{prefix}：{failure}", failure.code, failure.retryable, evidence, status) from exc
     return {"data": {"results": results, "pages": len(pages), "requested_pages": page_limit,
                      "end_reason": "end_of_results" if more is False else "depth_limit"}, "evidence": {"pages": pages}}
