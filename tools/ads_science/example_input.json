@@ -1,0 +1,589 @@
+{
+  "version": "R2.0.0",
+  "scope": {
+    "site": "US",
+    "profile": "SYNTHETIC-PROFILE",
+    "currency": "USD",
+    "entity": "SYNTHETIC-OBJECT",
+    "grain": "campaign",
+    "purpose": "profit",
+    "ad_product": "SP",
+    "source_ref": "fixture:synthetic; replace with source + rows in a real run",
+    "source_version": "synthetic-fixture-v1",
+    "business_timezone": "America/Los_Angeles",
+    "basis": "synthetic",
+    "start_date": "2026-11-09",
+    "end_date": "2026-11-15",
+    "as_of_date": "2026-11-30",
+    "complete": true,
+    "interaction": "click",
+    "purchase_scope": "promoted SKU",
+    "window_days": 7,
+    "final_refresh_date": "2026-11-24",
+    "mature": true,
+    "event_unit": "unique_converted_click"
+  },
+  "jobs": [
+    {
+      "id": "demo-cvr_interval",
+      "method": "cvr_interval",
+      "scope": {
+        "grain": "target"
+      },
+      "data": {
+        "eligible": 30,
+        "converted": 2,
+        "independent_units": true,
+        "fixed_window": true
+      }
+    },
+    {
+      "id": "demo-zero_signal",
+      "method": "zero_signal",
+      "scope": {
+        "grain": "search_term",
+        "purpose": "discovery"
+      },
+      "data": {
+        "comparable_reference": true,
+        "reference_end": "2026-10-11",
+        "reference_available": "2026-10-20",
+        "reference_source": "fixture:prior",
+        "exchangeable_clicks": true,
+        "fixed_window": true,
+        "current": {
+          "eligible": 30,
+          "converted": 0
+        },
+        "reference": {
+          "eligible": 25,
+          "converted": 2
+        },
+        "spend": 18,
+        "target_cpa": 12,
+        "tail_screen": 0.1,
+        "pressure_screen": 1.5
+      }
+    },
+    {
+      "id": "demo-search_family",
+      "method": "search_family",
+      "scope": {
+        "grain": "prespecified_query_family"
+      },
+      "data": {
+        "comparable_reference": true,
+        "reference_end": "2026-10-11",
+        "reference_available": "2026-10-20",
+        "reference_source": "fixture:prior",
+        "complete_prespecified_family": true,
+        "independent_units_and_disjoint_cohorts": true,
+        "fixed_window": true,
+        "family_size": 3,
+        "family_alpha": 0.05,
+        "targets": [
+          {
+            "id": "q-A",
+            "current": {
+              "eligible": 100,
+              "converted": 1
+            },
+            "reference": {
+              "eligible": 100,
+              "converted": 20
+            }
+          },
+          {
+            "id": "q-B",
+            "current": {
+              "eligible": 100,
+              "converted": 8
+            },
+            "reference": {
+              "eligible": 100,
+              "converted": 9
+            }
+          },
+          {
+            "id": "q-C",
+            "current": {
+              "eligible": 0,
+              "converted": 0
+            },
+            "reference": {
+              "eligible": 100,
+              "converted": 4
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "demo-weekday_anomaly",
+      "method": "weekday_anomaly",
+      "scope": {
+        "start_date": "2026-11-15"
+      },
+      "data": {
+        "comparable_reference": true,
+        "measure": "spend",
+        "value": 180,
+        "history": [
+          {
+            "date": "2026-11-08",
+            "value": 100,
+            "comparable": true,
+            "complete": true
+          },
+          {
+            "date": "2026-11-01",
+            "value": 102,
+            "comparable": true,
+            "complete": true
+          },
+          {
+            "date": "2026-10-25",
+            "value": 101,
+            "comparable": true,
+            "complete": true
+          },
+          {
+            "date": "2026-10-18",
+            "value": 99,
+            "comparable": true,
+            "complete": true
+          },
+          {
+            "date": "2026-10-11",
+            "value": 98,
+            "comparable": true,
+            "complete": true
+          },
+          {
+            "date": "2026-10-04",
+            "value": 104,
+            "comparable": true,
+            "complete": true
+          },
+          {
+            "date": "2026-09-27",
+            "value": 99,
+            "comparable": true,
+            "complete": true
+          },
+          {
+            "date": "2026-09-20",
+            "value": 102,
+            "comparable": true,
+            "complete": true
+          },
+          {
+            "date": "2026-11-14",
+            "value": 999,
+            "comparable": true,
+            "complete": true
+          },
+          {
+            "date": "2026-09-13",
+            "value": 999,
+            "comparable": false,
+            "complete": true
+          }
+        ],
+        "lookback_weeks": 12,
+        "material_change_floor": 10
+      }
+    },
+    {
+      "id": "demo-acos_drivers",
+      "method": "acos_drivers",
+      "scope": {
+        "event_unit": "orders_per_click"
+      },
+      "data": {
+        "comparable_reference": true,
+        "reference_end": "2026-10-11",
+        "reference_available": "2026-10-20",
+        "reference_source": "fixture:prior",
+        "reference": {
+          "spend": 800,
+          "attributed_sales": 4000,
+          "orders": 100,
+          "clicks": 1000
+        },
+        "current": {
+          "spend": 800,
+          "attributed_sales": 2000,
+          "orders": 50,
+          "clicks": 1000
+        }
+      }
+    },
+    {
+      "id": "demo-traffic_mix",
+      "method": "traffic_mix",
+      "scope": {
+        "grain": "campaign_placement"
+      },
+      "data": {
+        "comparable_reference": true,
+        "reference_end": "2026-10-11",
+        "reference_available": "2026-10-20",
+        "reference_source": "fixture:prior",
+        "mutually_exclusive_groups": true,
+        "reference_total": {
+          "eligible": 1000,
+          "converted": 182
+        },
+        "current_total": {
+          "eligible": 1000,
+          "converted": 52
+        },
+        "groups": [
+          {
+            "id": "top",
+            "reference": {
+              "eligible": 900,
+              "converted": 180
+            },
+            "current": {
+              "eligible": 100,
+              "converted": 25
+            }
+          },
+          {
+            "id": "other",
+            "reference": {
+              "eligible": 100,
+              "converted": 2
+            },
+            "current": {
+              "eligible": 900,
+              "converted": 27
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "demo-budget_economics",
+      "method": "budget_economics",
+      "scope": {
+        "grain": "sku"
+      },
+      "data": {
+        "objective": "contribution",
+        "orders_evidence": "scenario",
+        "margin_source": "fixture:unit-economics",
+        "extra_spend": 60,
+        "contribution_per_incremental_order": 20,
+        "approved_spend_room": 100,
+        "stock_units_after_baseline_and_reserve": 20,
+        "units_per_incremental_order": 1,
+        "incremental_orders_low": 2,
+        "incremental_orders_high": 4
+      }
+    },
+    {
+      "id": "demo-randomized_lift",
+      "method": "randomized_lift",
+      "scope": {
+        "interaction": "assigned",
+        "event_unit": "assigned_unit_converted",
+        "grain": "experiment",
+        "ad_product": "Display",
+        "purpose": "acquisition"
+      },
+      "data": {
+        "random_assignment": true,
+        "independent_units": true,
+        "intention_to_treat": true,
+        "common_outcome_window": true,
+        "no_material_spillover": true,
+        "fixed_window": true,
+        "primary_outcome_prespecified": true,
+        "allocation_design": "bernoulli",
+        "planned_treatment_share": 0.5,
+        "srm_alpha": 0.001,
+        "treatment": {
+          "eligible": 1000,
+          "converted": 100
+        },
+        "control": {
+          "eligible": 1000,
+          "converted": 80
+        },
+        "minimum_useful_lift_pp": 1
+      }
+    },
+    {
+      "id": "demo-audience_overlap",
+      "method": "audience_overlap",
+      "scope": {
+        "interaction": "view",
+        "event_unit": "unique_reached_person",
+        "grain": "audience_union",
+        "ad_product": "DSP",
+        "purpose": "reach"
+      },
+      "data": {
+        "platform_deduplicated": true,
+        "same_population_and_period": true,
+        "same_identity_definition": true,
+        "reach_a": 10000,
+        "reach_b": 8000,
+        "union_reach": 12000,
+        "additional_media_cost_b": 150
+      }
+    },
+    {
+      "id": "demo-forecast_backtest",
+      "method": "forecast_backtest",
+      "scope": {
+        "grain": "prediction_cohort"
+      },
+      "data": {
+        "same_units_and_outcome": true,
+        "all_eligible_cohorts_included": true,
+        "disjoint_outcome_units": true,
+        "baseline_version": "synthetic-old",
+        "candidate_version": "synthetic-new",
+        "cohorts": [
+          {
+            "id": "c1",
+            "series_id": "s",
+            "predictions_locked": "2026-11-08",
+            "baseline_training_available": "2026-11-07",
+            "candidate_training_available": "2026-11-07",
+            "prediction_snapshot": "fixture:locked-1",
+            "start": "2026-11-09",
+            "end": "2026-11-10",
+            "baseline_probability": 0.15,
+            "candidate_probability": 0.1,
+            "labels_available": "2026-11-19",
+            "labels_final": true,
+            "eligible": 100,
+            "converted": 10
+          },
+          {
+            "id": "c2",
+            "series_id": "s",
+            "predictions_locked": "2026-11-10",
+            "baseline_training_available": "2026-11-08",
+            "candidate_training_available": "2026-11-08",
+            "prediction_snapshot": "fixture:locked-2",
+            "start": "2026-11-11",
+            "end": "2026-11-12",
+            "baseline_probability": 0.15,
+            "candidate_probability": 0.2,
+            "labels_available": "2026-11-21",
+            "labels_final": true,
+            "eligible": 100,
+            "converted": 20
+          },
+          {
+            "id": "c3",
+            "series_id": "s",
+            "predictions_locked": "2026-11-12",
+            "baseline_training_available": "2026-11-10",
+            "candidate_training_available": "2026-11-10",
+            "prediction_snapshot": "fixture:locked-3",
+            "start": "2026-11-13",
+            "end": "2026-11-15",
+            "baseline_probability": 0.15,
+            "candidate_probability": 0.12,
+            "labels_available": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "demo-portfolio",
+      "method": "portfolio_allocation",
+      "scope": {
+        "ad_product": "portfolio",
+        "grain": "incremental_offer_menu"
+      },
+      "data": {
+        "orders_evidence": "scenario",
+        "common_horizon_and_baseline": true,
+        "compatible_effects_after_exclusions": true,
+        "currency_decimals": 2,
+        "approved_spend_room": 120,
+        "products": [
+          {
+            "sku": "X",
+            "contribution_per_incremental_order": 20,
+            "stock_units_after_baseline_and_reserve": 5,
+            "units_per_incremental_order": 1,
+            "margin_and_stock_source": "fixture:margin-and-stock"
+          },
+          {
+            "sku": "Y",
+            "contribution_per_incremental_order": 20,
+            "stock_units_after_baseline_and_reserve": 7,
+            "units_per_incremental_order": 1,
+            "margin_and_stock_source": "fixture:margin-and-stock"
+          }
+        ],
+        "offers": [
+          {
+            "id": "A",
+            "sku": "X",
+            "campaign": "one",
+            "extra_spend": 60,
+            "incremental_orders_low": 4,
+            "incremental_orders_high": 5,
+            "exclusion_groups": [],
+            "effect_source": "fixture:incremental-scenario"
+          },
+          {
+            "id": "B",
+            "sku": "Y",
+            "campaign": "two",
+            "extra_spend": 50,
+            "incremental_orders_low": 4,
+            "incremental_orders_high": 5,
+            "exclusion_groups": [
+              "cold-audience"
+            ],
+            "effect_source": "fixture:incremental-scenario"
+          },
+          {
+            "id": "C",
+            "sku": "X",
+            "campaign": "one",
+            "extra_spend": 100,
+            "incremental_orders_low": 8,
+            "incremental_orders_high": 9,
+            "exclusion_groups": [],
+            "effect_source": "fixture:incremental-scenario"
+          },
+          {
+            "id": "D",
+            "sku": "Y",
+            "campaign": "three",
+            "extra_spend": 65,
+            "incremental_orders_low": 5,
+            "incremental_orders_high": 6,
+            "exclusion_groups": [
+              "cold-audience"
+            ],
+            "effect_source": "fixture:incremental-scenario"
+          },
+          {
+            "id": "E",
+            "sku": "Y",
+            "campaign": "four",
+            "extra_spend": 5,
+            "incremental_orders_low": 0,
+            "incremental_orders_high": 1,
+            "exclusion_groups": [],
+            "effect_source": "fixture:incremental-scenario"
+          }
+        ]
+      }
+    },
+    {
+      "id": "demo-ntb",
+      "method": "ntb_cost_drivers",
+      "scope": {
+        "ad_product": "SB",
+        "grain": "campaign_and_brand",
+        "event_unit": "attributed_orders",
+        "purpose": "acquisition"
+      },
+      "data": {
+        "reference_end": "2026-10-11",
+        "reference_available": "2026-10-20",
+        "reference_source": "fixture:prior",
+        "comparable_reference": true,
+        "consistent_brand_eligibility_definition": true,
+        "brand_eligibility_source": "fixture:brand-and-eligible-orders-definition",
+        "reference": {
+          "spend": 1000,
+          "attributed_orders": 100,
+          "eligible_orders": 100,
+          "new_to_brand_orders": 40
+        },
+        "current": {
+          "spend": 1000,
+          "attributed_orders": 100,
+          "eligible_orders": 100,
+          "new_to_brand_orders": 20
+        }
+      }
+    },
+    {
+      "id": "sim-ongoing-cvr",
+      "method": "sequential_cvr_watch",
+      "scope": {},
+      "data": {
+        "watch_id": "fixture-fixed-watch",
+        "family_id": "fixture-prospecting",
+        "registration_ref": "fixture:decision-before-look",
+        "registered_on": "2026-11-07",
+        "watch_start": "2026-11-09",
+        "fixed_rate_floor": 0.1,
+        "family_alpha": 0.05,
+        "registered_watch_count": 1,
+        "fixed_watch_and_floor": true,
+        "conditional_floor_null_applicable": true,
+        "nonrepeating_units": true,
+        "all_calendar_cohorts_included": true,
+        "prespecified_watch_family": true,
+        "cohorts": [
+          {
+            "date": "2026-11-09",
+            "verified_complete": true,
+            "source_ref": "fixture:prelocked-daily-binary",
+            "eligible": 10,
+            "converted": 0
+          },
+          {
+            "date": "2026-11-10",
+            "verified_complete": true,
+            "source_ref": "fixture:prelocked-daily-binary",
+            "eligible": 10,
+            "converted": 0
+          },
+          {
+            "date": "2026-11-11",
+            "verified_complete": true,
+            "source_ref": "fixture:prelocked-daily-binary",
+            "eligible": 10,
+            "converted": 0
+          },
+          {
+            "date": "2026-11-12",
+            "verified_complete": true,
+            "source_ref": "fixture:prelocked-daily-binary",
+            "eligible": 10,
+            "converted": 0
+          },
+          {
+            "date": "2026-11-13",
+            "verified_complete": true,
+            "source_ref": "fixture:prelocked-daily-binary",
+            "eligible": 10,
+            "converted": 0
+          },
+          {
+            "date": "2026-11-14",
+            "verified_complete": true,
+            "source_ref": "fixture:prelocked-daily-binary",
+            "eligible": 10,
+            "converted": 0
+          },
+          {
+            "date": "2026-11-15",
+            "verified_complete": true,
+            "source_ref": "fixture:prelocked-daily-binary",
+            "eligible": 10,
+            "converted": 0
+          }
+        ]
+      }
+    }
+  ]
+}

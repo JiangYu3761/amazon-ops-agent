@@ -1,0 +1,11 @@
+{
+  "project_commit": "c9f8e6022cabb9406f411e9b7c9ff45123aa3fb1",
+  "connector_git_blob": "d5ab3af9535ab4464b61bb6b39fb34a0db77e8b8",
+  "basis": "synthetic",
+  "source_rows": 15,
+  "selected_native_rows": 14,
+  "agreed_period_measure_totals": 10,
+  "missing_sales_preserved": true,
+  "duplicate_snapshot_identity_blocked": true,
+  "live_network_requests": 0
+}

@@ -1,0 +1,443 @@
+{
+  "engine": "R2.0.0",
+  "evidence_basis": "synthetic",
+  "seed": 20261201,
+  "python": "3.12.14",
+  "numpy": "2.3.5",
+  "scipy": "1.17.0",
+  "wilson": {
+    "grid_cells": 35,
+    "minimum": {
+      "n": 10,
+      "p": 0.01,
+      "coverage": 0.9043820750088041,
+      "exact_binomial_coverage": 0.995733799757168
+    },
+    "maximum": {
+      "n": 10,
+      "p": 0.02,
+      "coverage": 0.9838223593135764,
+      "exact_binomial_coverage": 0.9838223593135764
+    },
+    "minimum_exact_binomial_coverage": 0.9502932122097931,
+    "cases": [
+      {
+        "n": 10,
+        "p": 0.01,
+        "coverage": 0.9043820750088041,
+        "exact_binomial_coverage": 0.995733799757168
+      },
+      {
+        "n": 10,
+        "p": 0.02,
+        "coverage": 0.9838223593135764,
+        "exact_binomial_coverage": 0.9838223593135764
+      },
+      {
+        "n": 10,
+        "p": 0.05,
+        "coverage": 0.9138616441006836,
+        "exact_binomial_coverage": 0.9884964426207032
+      },
+      {
+        "n": 10,
+        "p": 0.08,
+        "coverage": 0.9599245803164952,
+        "exact_binomial_coverage": 0.9941986754964645
+      },
+      {
+        "n": 10,
+        "p": 0.1,
+        "coverage": 0.9298091735999998,
+        "exact_binomial_coverage": 0.9872048015999998
+      },
+      {
+        "n": 10,
+        "p": 0.2,
+        "coverage": 0.9672065023999998,
+        "exact_binomial_coverage": 0.9936306175999998
+      },
+      {
+        "n": 10,
+        "p": 0.5,
+        "coverage": 0.9785156249999999,
+        "exact_binomial_coverage": 0.9785156249999999
+      },
+      {
+        "n": 25,
+        "p": 0.01,
+        "coverage": 0.9742408946009518,
+        "exact_binomial_coverage": 0.9980493231102614
+      },
+      {
+        "n": 25,
+        "p": 0.02,
+        "coverage": 0.9113548980334366,
+        "exact_binomial_coverage": 0.9867565718916911
+      },
+      {
+        "n": 25,
+        "p": 0.05,
+        "coverage": 0.9659093985190094,
+        "exact_binomial_coverage": 0.9928350520974134
+      },
+      {
+        "n": 25,
+        "p": 0.08,
+        "coverage": 0.9548564625799287,
+        "exact_binomial_coverage": 0.9877072888720935
+      },
+      {
+        "n": 25,
+        "p": 0.1,
+        "coverage": 0.9666000553885047,
+        "exact_binomial_coverage": 0.9905236393084933
+      },
+      {
+        "n": 25,
+        "p": 0.2,
+        "coverage": 0.9258360322215837,
+        "exact_binomial_coverage": 0.9788902372718591
+      },
+      {
+        "n": 25,
+        "p": 0.5,
+        "coverage": 0.9567147493362427,
+        "exact_binomial_coverage": 0.9567147493362427
+      },
+      {
+        "n": 50,
+        "p": 0.01,
+        "coverage": 0.9105646869039692,
+        "exact_binomial_coverage": 0.9861827291693994
+      },
+      {
+        "n": 50,
+        "p": 0.02,
+        "coverage": 0.9215722516490313,
+        "exact_binomial_coverage": 0.9822419193020286
+      },
+      {
+        "n": 50,
+        "p": 0.05,
+        "coverage": 0.9622238270102229,
+        "exact_binomial_coverage": 0.9882135522027359
+      },
+      {
+        "n": 50,
+        "p": 0.08,
+        "coverage": 0.9407387399251079,
+        "exact_binomial_coverage": 0.9678834231719848
+      },
+      {
+        "n": 50,
+        "p": 0.1,
+        "coverage": 0.9703082890880887,
+        "exact_binomial_coverage": 0.9703082890880887
+      },
+      {
+        "n": 50,
+        "p": 0.2,
+        "coverage": 0.950700562157744,
+        "exact_binomial_coverage": 0.9670623276225339
+      },
+      {
+        "n": 50,
+        "p": 0.5,
+        "coverage": 0.9350913529277274,
+        "exact_binomial_coverage": 0.9671608624357311
+      },
+      {
+        "n": 100,
+        "p": 0.01,
+        "coverage": 0.9206267977478196,
+        "exact_binomial_coverage": 0.9816259635553504
+      },
+      {
+        "n": 100,
+        "p": 0.02,
+        "coverage": 0.9491695546304995,
+        "exact_binomial_coverage": 0.9845163593582205
+      },
+      {
+        "n": 100,
+        "p": 0.05,
+        "coverage": 0.9658911766162493,
+        "exact_binomial_coverage": 0.9826070607121807
+      },
+      {
+        "n": 100,
+        "p": 0.08,
+        "coverage": 0.9604915189672116,
+        "exact_binomial_coverage": 0.975430016616806
+      },
+      {
+        "n": 100,
+        "p": 0.1,
+        "coverage": 0.9363983902254395,
+        "exact_binomial_coverage": 0.9556901071912227
+      },
+      {
+        "n": 100,
+        "p": 0.2,
+        "coverage": 0.940519617139528,
+        "exact_binomial_coverage": 0.9674049169197058
+      },
+      {
+        "n": 100,
+        "p": 0.5,
+        "coverage": 0.943112066359019,
+        "exact_binomial_coverage": 0.964799799782295
+      },
+      {
+        "n": 250,
+        "p": 0.01,
+        "coverage": 0.9588168159301517,
+        "exact_binomial_coverage": 0.9862985521447963
+      },
+      {
+        "n": 250,
+        "p": 0.02,
+        "coverage": 0.9632200192524341,
+        "exact_binomial_coverage": 0.9807997726953936
+      },
+      {
+        "n": 250,
+        "p": 0.05,
+        "coverage": 0.9597690839489795,
+        "exact_binomial_coverage": 0.9720578543551134
+      },
+      {
+        "n": 250,
+        "p": 0.08,
+        "coverage": 0.9537847403751292,
+        "exact_binomial_coverage": 0.9649201250787878
+      },
+      {
+        "n": 250,
+        "p": 0.1,
+        "coverage": 0.955792217226223,
+        "exact_binomial_coverage": 0.965588481863821
+      },
+      {
+        "n": 250,
+        "p": 0.2,
+        "coverage": 0.9523674762380013,
+        "exact_binomial_coverage": 0.960284285594545
+      },
+      {
+        "n": 250,
+        "p": 0.5,
+        "coverage": 0.9502932122097931,
+        "exact_binomial_coverage": 0.9502932122097931
+      }
+    ],
+    "interpretation": "Exact summation over binomial distributions. Discrete Wilson coverage varies around 95%; both Wilson and the conservative Clopper-Pearson interval are reported for fixed independent binary samples."
+  },
+  "zero_signal": {
+    "cases": [
+      {
+        "history_clicks": 25,
+        "true_state": "unchanged",
+        "trials": 50000,
+        "zero_order_cohorts": 7312,
+        "r1_plug_in_candidates": 1867,
+        "r2_robust_candidates": 111,
+        "r1_all_cohorts_rate": 0.03734,
+        "r2_all_cohorts_rate": 0.00222
+      },
+      {
+        "history_clicks": 25,
+        "true_state": "true_rate_quartered",
+        "trials": 50000,
+        "zero_order_cohorts": 26042,
+        "r1_plug_in_candidates": 12484,
+        "r2_robust_candidates": 2228,
+        "r1_all_cohorts_rate": 0.24968,
+        "r2_all_cohorts_rate": 0.04456
+      },
+      {
+        "history_clicks": 200,
+        "true_state": "unchanged",
+        "trials": 50000,
+        "zero_order_cohorts": 7245,
+        "r1_plug_in_candidates": 1013,
+        "r2_robust_candidates": 199,
+        "r1_all_cohorts_rate": 0.02026,
+        "r2_all_cohorts_rate": 0.00398
+      },
+      {
+        "history_clicks": 200,
+        "true_state": "true_rate_quartered",
+        "trials": 50000,
+        "zero_order_cohorts": 26271,
+        "r1_plug_in_candidates": 11236,
+        "r2_robust_candidates": 5446,
+        "r1_all_cohorts_rate": 0.22472,
+        "r2_all_cohorts_rate": 0.10892
+      }
+    ],
+    "assumptions": "Shared true reference p ~ Beta(2,18), independent binomial clicks. Each target spends 1.5 target CPAs. Screening is not negation; fewer candidates can also miss real declines."
+  },
+  "family_control": {
+    "cases": [
+      {
+        "regime": "global_null",
+        "families": 12000,
+        "terms_per_family": 20,
+        "true_changed_terms": 0,
+        "raw_families_with_false_flag": 5161,
+        "raw_fwer": 0.4300833333333333,
+        "raw_fwer_mc95": [
+          0.42124902018617055,
+          0.438962395821247
+        ],
+        "raw_changed_term_detection": null,
+        "holm_families_with_false_flag": 274,
+        "holm_fwer": 0.022833333333333334,
+        "holm_fwer_mc95": [
+          0.020309550067481467,
+          0.025662521515918905
+        ],
+        "holm_changed_term_detection": null
+      },
+      {
+        "regime": "four_weaker_terms",
+        "families": 12000,
+        "terms_per_family": 20,
+        "true_changed_terms": 4,
+        "raw_families_with_false_flag": 4483,
+        "raw_fwer": 0.3735833333333333,
+        "raw_fwer_mc95": [
+          0.36496976479832005,
+          0.382277813370038
+        ],
+        "raw_changed_term_detection": 0.46820833333333334,
+        "holm_families_with_false_flag": 248,
+        "holm_fwer": 0.020666666666666667,
+        "holm_fwer_mc95": [
+          0.01827043995756845,
+          0.023369685042033173
+        ],
+        "holm_changed_term_detection": 0.0905625
+      }
+    ],
+    "assumptions": "Fixed prespecified families, one look, independent simulation; reported FWER concerns flags, not account outcomes."
+  },
+  "decomposition": {
+    "randomized_acos_pairs": 700,
+    "randomized_mix_pairs": 700,
+    "max_abs_acos_residual_pp": 1.8189894035458565e-12,
+    "max_relative_acos_residual": 2.4832190147728215e-14,
+    "max_abs_mix_residual_pp": 5.329070518200751e-15,
+    "interpretation": "Arithmetic/structural conservation, not estimated causal effects."
+  },
+  "randomized_experiment": {
+    "cases": [
+      {
+        "true_lift_pp": 0.0,
+        "experiments": 4000,
+        "n_per_arm": 400,
+        "coverage": 0.9495,
+        "coverage_mc95": [
+          0.9422723297612347,
+          0.9558651307213238
+        ],
+        "above_1pp_floor_fraction": 0.0075
+      },
+      {
+        "true_lift_pp": 1.9999999999999991,
+        "experiments": 4000,
+        "n_per_arm": 400,
+        "coverage": 0.95125,
+        "coverage_mc95": [
+          0.9441327316480759,
+          0.9575013707829687
+        ],
+        "above_1pp_floor_fraction": 0.06525
+      }
+    ],
+    "interpretation": "Fixed-size independent Bernoulli outcomes, individual random assignment, no interference. Low power at small economic effects is visible."
+  },
+  "portfolio": {
+    "independent_menus": 180,
+    "options_per_menu": 7,
+    "subsets_checked_per_menu": 128,
+    "objective_or_minimum_cost_mismatches": 0,
+    "interpretation": "Exact subset enumeration vs MILP over the same declared offers and constraints. No test of real demand forecasts."
+  },
+  "prequential": {
+    "cases": [
+      {
+        "regime": "stationary",
+        "baseline_version": "synthetic-old",
+        "candidate_version": "synthetic-new",
+        "n_units": 1585,
+        "mature_cohorts": 40,
+        "pending_cohorts": 0,
+        "empty_cohorts": 0,
+        "baseline_brier": 0.08533601383105832,
+        "candidate_brier": 0.08637886159891933,
+        "candidate_minus_baseline": 0.0010428477678610093
+      },
+      {
+        "regime": "late_distribution_shift",
+        "baseline_version": "synthetic-old",
+        "candidate_version": "synthetic-new",
+        "n_units": 1406,
+        "mature_cohorts": 40,
+        "pending_cohorts": 0,
+        "empty_cohorts": 0,
+        "baseline_brier": 0.12037810888448751,
+        "candidate_brier": 0.11814778793806424,
+        "candidate_minus_baseline": -0.0022303209464232697
+      }
+    ],
+    "interpretation": "Illustrative models and synthetic outcomes. Performance can reverse after a regime change; probability scores describe forecasting, not advertising profit."
+  },
+  "continuous_monitoring": {
+    "floor": 0.1,
+    "family_alpha": 0.05,
+    "mature_looks": 40,
+    "clicks_per_day": 10,
+    "cases": [
+      {
+        "true_rate": 0.1,
+        "declared_watch_count": 1,
+        "fixed_test_repeated": 0.18056310573489198,
+        "anytime_mixture": 0.027544001690348763
+      },
+      {
+        "true_rate": 0.1,
+        "declared_watch_count": 5,
+        "fixed_test_repeated": 0.04150155679204137,
+        "anytime_mixture": 0.00472253448845672
+      },
+      {
+        "true_rate": 0.14,
+        "declared_watch_count": 1,
+        "fixed_test_repeated": 0.017693799410471667,
+        "anytime_mixture": 0.0010184781259798825
+      },
+      {
+        "true_rate": 0.14,
+        "declared_watch_count": 5,
+        "fixed_test_repeated": 0.0011108261448261603,
+        "anytime_mixture": 5.7202138030509886e-05
+      },
+      {
+        "true_rate": 0.04,
+        "declared_watch_count": 1,
+        "fixed_test_repeated": 0.9996913357455184,
+        "anytime_mixture": 0.9882385139905041
+      },
+      {
+        "true_rate": 0.04,
+        "declared_watch_count": 5,
+        "fixed_test_repeated": 0.9961552990403294,
+        "anytime_mixture": 0.9423978250429863
+      }
+    ],
+    "interpretation": "Per-watch first-crossing probabilities from an exact count recursion under independent Bernoulli trials. Risk and detection both depend on the true rate and monitoring design."
+  }
+}
