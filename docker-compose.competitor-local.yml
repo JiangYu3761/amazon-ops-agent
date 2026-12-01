@@ -1,0 +1,11 @@
+services:
+  db:
+    ports:
+      - "127.0.0.1:${COMPETITOR_DB_LOCAL_PORT:-55432}:5432"
+  api:
+    environment:
+      COMPETITOR_WORKER_ENABLED: "false"
+  updater:
+    environment:
+      COMPOSE_FILE: docker-compose.yml:docker-compose.competitor-local.yml
+      COMPETITOR_DB_LOCAL_PORT: ${COMPETITOR_DB_LOCAL_PORT:-55432}

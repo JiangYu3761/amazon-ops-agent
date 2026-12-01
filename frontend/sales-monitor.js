@@ -210,7 +210,10 @@ window.salesMonitorUI = (() => {
       restorePeriod:window.analyticsUI?.setRange(item.day,item.day)};
     el.closest('dialog')?.close();productId=item.product_id;
     if(v.module==='calendar')calendarMonth=new Date(item.day+'T12:00:00');
-    if(v.module==='ranking'){rankType='organic';rankKeyword=v.keyword||'';}
+    if(v.module==='ranking'){
+      rankType='organic';rankKeyword=v.keyword||'';
+      window.competitorsUI?.selectTab('legacy');
+    }
     navigate(v.module);
   }
   function contextMarkup(){

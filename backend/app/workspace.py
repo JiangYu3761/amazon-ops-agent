@@ -131,22 +131,27 @@ class TaskBody(BaseModel):
     department: str|None=None
 
 
-@router.post('/tasks',status_code=201)
-def create_task(body:TaskBody, actor=Depends(require_admin)):
+def insert_task(conn, body: TaskBody):
     if body.module_code not in {m['id'] for m in catalog()['modules']}:
         raise HTTPException(422,'Unknown module')
-    with connection() as conn:
+    workflow=conn.execute('SELECT id FROM product_workflows WHERE product_id=%s ORDER BY started_at DESC LIMIT 1',(body.product_id,)).fetchone()
+    if not workflow:
+        initialize_sop(conn,body.product_id)
         workflow=conn.execute('SELECT id FROM product_workflows WHERE product_id=%s ORDER BY started_at DESC LIMIT 1',(body.product_id,)).fetchone()
-        if not workflow:
-            initialize_sop(conn,body.product_id)
-            workflow=conn.execute('SELECT id FROM product_workflows WHERE product_id=%s ORDER BY started_at DESC LIMIT 1',(body.product_id,)).fetchone()
-        module=next(m for m in catalog()['modules'] if m['id']==body.module_code)
-        row=conn.execute("""INSERT INTO tasks(product_workflow_id,stage_name,title,sequence,owner_id,due_date,description,
-             acceptance_criteria,evidence_required,approval_required,module_code,phase,department)
-             VALUES(%s,%s,%s,1000,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
-             (workflow['id'],module['name'],body.title.strip(),body.owner_id,body.due_date,body.description,
-              body.acceptance_criteria,body.evidence_required,body.approval_required,body.module_code,body.phase,body.department)).fetchone()
-        conn.execute("INSERT INTO audit_logs(entity_type,entity_id,action,after_data) VALUES('task',%s,'created',%s)",(str(row['id']),Jsonb({'title':row['title']})))
+    module=next(m for m in catalog()['modules'] if m['id']==body.module_code)
+    row=conn.execute("""INSERT INTO tasks(product_workflow_id,stage_name,title,sequence,owner_id,due_date,description,
+         acceptance_criteria,evidence_required,approval_required,module_code,phase,department)
+         VALUES(%s,%s,%s,1000,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+         (workflow['id'],module['name'],body.title.strip(),body.owner_id,body.due_date,body.description,
+          body.acceptance_criteria,body.evidence_required,body.approval_required,body.module_code,body.phase,body.department)).fetchone()
+    conn.execute("INSERT INTO audit_logs(entity_type,entity_id,action,after_data) VALUES('task',%s,'created',%s)",(str(row['id']),Jsonb({'title':row['title']})))
+    return row
+
+
+@router.post('/tasks',status_code=201)
+def create_task(body:TaskBody, actor=Depends(require_admin)):
+    with connection() as conn:
+        row = insert_task(conn, body)
         conn.commit()
     return row
 

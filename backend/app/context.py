@@ -4,7 +4,7 @@ from .deliverable_rules import delivery_catalog,build_delivery_rows
 
 PageId=Literal['salesmonitor','dashboard','deliverables','workflow','shop','listing','ads','inventory','calendar','finance','service','compliance','ranking','agent','imports','team','settings']
 Scope=Literal['salesmonitor','dashboard','deliverables','workflow','shop','listing','ads','inventory','calendar','finance','service','compliance','ranking','agent','imports','team','settings','global']
-SCOPE_PREFIXES={'@销量':'salesmonitor','@交付清单':'deliverables','@资料':'deliverables','@全局':'global','@驾驶舱':'dashboard','@流程':'workflow','@店铺':'shop','@页面':'listing','@广告':'ads','@库存':'inventory','@备货':'inventory','@活动':'calendar','@利润':'finance','@售后':'service','@合规':'compliance','@排名':'ranking','@建议':'agent','@导入':'imports','@团队':'team'}
+SCOPE_PREFIXES={'@销量':'salesmonitor','@交付清单':'deliverables','@资料':'deliverables','@全局':'global','@驾驶舱':'dashboard','@流程':'workflow','@店铺':'shop','@页面':'listing','@广告':'ads','@库存':'inventory','@备货':'inventory','@活动':'calendar','@利润':'finance','@售后':'service','@合规':'compliance','@竞品':'ranking','@排名':'ranking','@建议':'agent','@导入':'imports','@团队':'team'}
 
 
 def resolve_scope(message: str,current_page: PageId)->tuple[Scope,str]:
@@ -54,7 +54,10 @@ def build_context(conn,product_id,scope:Scope,filters:dict|None=None)->dict:
         contexts['file_contents_read']=False
         if scope=='deliverables':
             contexts.pop('tasks',None)
-    if scope in {'ranking','global'}:
+    if scope == 'global' or (scope == 'ranking' and filters.get('monitor_tab') != 'legacy'):
+        from .competitor_context import monitor_context
+        contexts['competitors'] = monitor_context(conn, product_id, filters if scope == 'ranking' else {})
+    if scope == 'global' or (scope == 'ranking' and filters.get('monitor_tab') in {None,'legacy'}):
         clauses=['ro.product_id=%s'];params=[product_id]
         if scope!='global':
             if filters.get('rank_type') in {'organic','sponsored','bsr'}:
