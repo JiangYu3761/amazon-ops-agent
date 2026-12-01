@@ -3,6 +3,7 @@
 backups
 outputs
 dist
+desktop
 **/__pycache__
 **/*.pyc
 *.zip

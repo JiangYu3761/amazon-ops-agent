@@ -1,0 +1,99 @@
+name: HOMA Desktop
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'frontend/**'
+      - 'scripts/build_frontend.py'
+      - '.github/workflows/desktop.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - 'frontend/**'
+      - 'scripts/build_frontend.py'
+      - '.github/workflows/desktop.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows-x64
+            arguments: --win nsis --x64
+            extension: exe
+          - os: macos-latest
+            label: macOS-universal
+            arguments: --mac dmg --universal
+            extension: dmg
+          - os: ubuntu-24.04
+            label: Linux-amd64
+            arguments: --linux deb --x64
+            extension: deb
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/build_frontend.py
+      - run: npm ci
+        working-directory: desktop
+      - run: npm test
+        working-directory: desktop
+      - if: runner.os != 'Linux'
+        run: npm run smoke
+        working-directory: desktop
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a npm run smoke
+        working-directory: desktop
+        env:
+          HOMA_TEST_NO_SANDBOX: '1'
+      - run: npm run package -- ${{ matrix.arguments }}
+        working-directory: desktop
+      - if: runner.os == 'Windows'
+        name: Verify installed Windows shortcut
+        shell: pwsh
+        run: |
+          $installer = (Get-ChildItem desktop/dist/*.exe).FullName
+          $result = Start-Process $installer -ArgumentList '/S' -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Installer failed ($($result.ExitCode))" }
+          $desk = [Environment]::GetFolderPath('DesktopDirectory')
+          $link = Join-Path $desk 'HOMA 运营工作台.lnk'
+          if (!(Test-Path -LiteralPath $link)) { throw 'Desktop shortcut missing' }
+          $appPath = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
+          if (!(Test-Path -LiteralPath $appPath)) { throw 'Shortcut target missing' }
+          $env:HOMA_TEST_BINARY = $appPath
+          node desktop/tests/smoke.cjs
+      - if: runner.os == 'macOS'
+        name: Verify universal application in DMG
+        run: |
+          mount="$RUNNER_TEMP/homa-dmg"
+          hdiutil attach desktop/dist/*.dmg -readonly -nobrowse -mountpoint "$mount"
+          trap 'hdiutil detach "$mount"' EXIT
+          exe="$mount/HOMA 运营工作台.app/Contents/MacOS/HOMA 运营工作台"
+          lipo -verify_arch arm64 x86_64 "$exe"
+          HOMA_TEST_BINARY="$exe" node desktop/tests/smoke.cjs
+      - if: runner.os == 'Linux'
+        name: Verify installed Linux launcher
+        run: |
+          dpkg-deb -x desktop/dist/*.deb "$RUNNER_TEMP/homa-deb"
+          test -s "$RUNNER_TEMP/homa-deb/usr/share/applications/homa-workbench.desktop"
+          HOMA_TEST_BINARY="$RUNNER_TEMP/homa-deb/opt/HOMA 运营工作台/homa-workbench" HOMA_TEST_NO_SANDBOX=1 xvfb-run -a node desktop/tests/smoke.cjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HOMA-Workbench-${{ matrix.label }}
+          path: desktop/dist/*.${{ matrix.extension }}
+          if-no-files-found: error
