@@ -118,6 +118,12 @@ window.competitorsUI = (() => {
   function tabsHtml() {
     return `<nav class="cm-tabs" aria-label="竞品监控视图">${Object.entries(tabs).map(([id,name])=>`<button type="button" data-cm="tab" data-tab="${id}" aria-current="${state.tab===id?'page':'false'}">${name}</button>`).join('')}</nav>`;
   }
+  function selectTab(tab) {
+    if (!Object.hasOwn(tabs,tab)) return;
+    state.tab=tab;
+    state.offset=0;
+    if(tab==='targets') state.target='';
+  }
   function summary() {
     if(mode==='demo') return `当前型号的本机监控清单有 ${draftData().targets.length} 个草稿目标。静态预览尚无真实采集证据。`;
     return '竞品监控按选定型号、周期与对象查询页面证据。请在具体型号下查看复盘。';
@@ -445,7 +451,7 @@ window.competitorsUI = (() => {
     const action=el.dataset.cm, id=el.dataset.id;
     try {
       switch(action) {
-        case 'tab': state.tab=el.dataset.tab; state.offset=0;if(state.tab==='targets') state.target='';render();break;
+        case 'tab': selectTab(el.dataset.tab);render();break;
         case 'trend-retry': trend.key='';render();break;
         case 'refresh': invalidate();render();break;
         case 'login': await window.processUI.login();break;
@@ -475,5 +481,5 @@ window.competitorsUI = (() => {
       }
     } catch(error) {el.disabled=false;toast(error.message);}
   });
-  return {actions,page,invalidate,filters,summary};
+  return {actions,page,invalidate,filters,summary,selectTab};
 })();

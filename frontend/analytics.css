@@ -5,3 +5,24 @@
 .an-metric p,.an-provenance>div,.an-source-summary>p,.an-state p,.an-dialog-body,.an-dialog-body>p,.an-definition>p,.an-findings p,.an-connection>p,.an-connection dt,.an-jobs p,.an-jobs small,.an-empty,.an-form-grid .field small{color:#667085}.an-metric>div>span:first-child,.an-range input,.an-range>div>span,.an-state b,.an-inputs dd,.an-connection dd,.an-mapping input,.an-mapping select{color:#475467}.an-metric>.btn,.an-provenance b,.an-provenance details,.an-missing,.an-missing>b,.an-findings b,.an-findings details,.an-source-summary b,.an-source-pills b,.an-dialog-head h2,.an-dialog-body h3,.an-definition>b,.an-inputs dt,.an-connection h3,.an-sync-title,.an-jobs b,.an-checkbox{color:#695383}.an-metric-state,.an-badge,.an-connection-state,.an-metric-hero>span{color:#695383}.an-metric.ready .an-metric-state,.an-connection-state.ready,.an-source-pills>span.ready{color:#397454}.an-metric.partial .an-metric-state,.an-metric.estimated .an-metric-state,.an-source-pills>span.pending{color:#856014}.an-metric.missing .an-metric-state,.an-metric.undefined .an-metric-state,.an-metric.unavailable .an-metric-state{color:#755789}.an-source-pills>span{color:#667085}.an-state.error,.an-state.error b,.an-state.error p,.an-connection-error,.an-form-error{color:#a44463!important}.an-connection-warning{color:#856014!important}.an-coverage>p{margin:8px 0;color:#667085}.an-coverage>div{display:grid;grid-template-columns:1fr 1fr;gap:8px}.an-coverage section{border:1px solid #e5e9f1;border-radius:6px;background:#fff;padding:10px;min-width:0}.an-coverage section>span{display:block;margin:4px 0;color:#667085}.an-coverage dl{margin:6px 0 0;line-height:1.8}.an-coverage dl>div{margin:5px 0}.an-coverage dt{font-weight:500;color:#475467}.an-coverage dd{margin:0;overflow-wrap:anywhere;color:#667085}@media(max-width:600px){.an-coverage>div{grid-template-columns:1fr}}
 
 .an-refreshing{font-size:11px;color:#695383;background:#f8f5fd;padding:10px 23px;border-bottom:1px solid #ece7f5}
+
+.batch-plans {margin: 18px 23px; color: var(--ink);}
+.batch-plans h3 {font-size: 16px; margin: 0 0 10px;}
+.batch-sku {border-top: 1px solid var(--line); padding: 14px 0;}
+.batch-sku header, .batch-controls {display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;}
+.batch-sku h4 {font-size: 14px; overflow-wrap: anywhere;}
+.batch-plans p, .batch-sku summary {font-size: 12px; line-height: 1.7; color: var(--sub); margin: 7px 0;}
+.batch-sku summary {cursor: pointer; color: var(--accent);}
+.batch-sku .batch-warning {color: #914b10; background: #fff5e4; padding: 6px 10px; border-radius: 5px;}
+.batch-table {white-space: nowrap; width: 100%;}
+.batch-table small {display: block; font-size: 10px; color: var(--sub);}
+#batchPlanDialog {width: min(760px, 94vw);}
+#batchPlanForm fieldset {border: 0; padding: 0; min-width: 0;}
+.batch-block {border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin: 10px 0;}
+.batch-line {display: grid; grid-template-columns: repeat(3, minmax(0,1fr)) auto; gap: 8px; align-items: end; margin: 10px 0;}
+.batch-line input, .batch-line select, .batch-block input {min-width: 0; width: 100%;}
+.batch-controls {justify-content: flex-start; margin-top: 8px;}
+@media (max-width: 650px) {
+  .batch-plans {margin: 14px 12px;}
+  .batch-line {grid-template-columns: repeat(2, minmax(0,1fr));}
+}

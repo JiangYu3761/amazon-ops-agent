@@ -6,15 +6,18 @@ is never a zero day unless coverage explicitly identifies it as complete.
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP, localcontext
+from fractions import Fraction
 from math import isfinite
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-ENGINE_VERSION='1.0.0'
+from .batch_planning import BatchInputs, DEFAULT_TIMING, calculate_batch_plan
+
+ENGINE_VERSION='1.1.0'
 D=Decimal
 COST_FIELDS=('product_cost','first_mile_cost','fba_fee','referral_fee','other_cost')
 TITLES={'shop':'店铺与账户','compliance':'产品与合规','listing':'Listing 与素材','ads':'广告运营','inventory':'备货与库存','calendar':'活动与排期','finance':'成本与利润','service':'订单与售后','review':'经营复盘'}
-DEFAULT_POLICIES={'lead_time_days':None,'safety_days':None,'review_days':7,'moq':1,'pack_size':1,'target_acos':None,'inventory_max_age_days':2}
+DEFAULT_POLICIES={'lead_time_days':None,'safety_days':None,'review_days':7,'moq':1,'pack_size':1,'target_acos':None,'inventory_max_age_days':2,**DEFAULT_TIMING}
 
 
 def _day(value,tz=None):
@@ -61,7 +64,7 @@ def _json(value):
     return value
 
 
-def _calculate_product_metrics(product,records,start_date,end_date,*,now=None,policies=None,coverage=None,tasks=None,events=None,rankings=None,sources=None):
+def _calculate_product_metrics(product,records,start_date,end_date,*,now=None,policies=None,coverage=None,tasks=None,events=None,rankings=None,sources=None,batch_inputs=None):
     """Compute scoped evidence, with explicit coverage, cost and attribution limits.
 
     Percent values already contain the factor 100; ROAS is a ratio. ``as_of`` is
@@ -288,7 +291,12 @@ def _calculate_product_metrics(product,records,start_date,end_date,*,now=None,po
         metric('inventory',key,label,sum((r[key] for r in latest.values()),D(0)) if latest else None,'units','每 SKU 最新且不晚于 as_of 的 '+key+' 求和',status=inventory_status,reason=inventory_reason or ('fulfillable 已为可售量，不再重复扣除 reserved' if key=='fulfillable' else '在途量不等于当前可售量' if key=='inbound' else ''),inputs=stock_inputs,datasets=['inventory'])
     closed_coverage={_day(value,tz) for value in cov['sales']['complete_days']}
     full_demand=bool(closed) and set(closed).issubset(closed_coverage) and 'sales' not in bad and all(r.get('sku') for r in sales)
-    closed_units=sum((r['units_ordered'] for r in sales if r['_day']<today),D(0))
+    sales_by_sku = defaultdict(dict)
+    for row in sales:
+        if row['_day'] < today:
+            sales_by_sku[row['sku']][row['_day']] = int(row['units_ordered'])
+    closed_by_sku = {sku: sum(units.values()) for sku, units in sales_by_sku.items()}
+    closed_units = D(sum(closed_by_sku.values()))
     daily=closed_units/D(len(closed)) if full_demand else None
     metric('inventory','daily_sales_rate','完整覆盖日均销量',daily,'units','完整覆盖期间 Σ units_ordered ÷ 完整自然日数',status='ready' if daily is not None else 'missing',reason='' if daily is not None else '需要全部已结束销售日的显式完整覆盖；缺失日不能按零补齐',missing=[] if daily is not None else ['sales.complete_days'],inputs={'complete_day_count':len(closed),'closed_day_count':len(closed),'closed_days':[d.isoformat() for d in closed],'excluded_open_days':[d.isoformat() for d in days if d>=today],'units_in_closed_days':closed_units},datasets=['sales'])
     available=sum((r['fulfillable'] for r in latest.values()),D(0)) if latest else None
@@ -302,7 +310,7 @@ def _calculate_product_metrics(product,records,start_date,end_date,*,now=None,po
     if daily is not None and not cycle_missing and latest and inventory_status=='ready':
         horizon=sum(cycles.values(),D(0));reorder=daily*(cycles['lead_time_days']+cycles['safety_days']);rec=D(0);position=D(0)
         for sku in sorted(expected_skus):
-            row=latest[sku];rate=sum((r['units_ordered'] for r in sales if r.get('sku')==sku and r['_day']<today),D(0))/D(len(closed));reliable=D(0)
+            row=latest[sku];rate=D(closed_by_sku.get(sku, 0))/D(len(closed));reliable=D(0)
             try:eta=_day(row.get('inbound_eta'),tz)
             except (ValueError,TypeError):eta=None
             if eta and asof<=eta<=asof+timedelta(days=int(horizon)):reliable=row['inbound']
@@ -311,8 +319,29 @@ def _calculate_product_metrics(product,records,start_date,end_date,*,now=None,po
             rec+=quantity;position+=stock_position
             per_sku.append({'sku':sku,'daily_rate':rate,'fulfillable':row['fulfillable'],'reliable_inbound':reliable,'inbound_eta':eta,'target_units':rate*horizon,'recommended_units':quantity})
     replenishment_missing=([] if daily is not None else ['sales.complete_days'])+cycle_missing+([] if latest and inventory_status=='ready' else ['fresh_inventory_per_sku'])
-    for key,label,value,formula in [('reorder_point','补货触发库存',reorder,'日均销量 ×（补货提前期 + 安全天数）'),('inventory_position','计划周期内库存位置',position,'可售库存 + 周期内有明确 ETA 的在途量'),('recommended_replenishment','建议补货数量',rec,'逐 SKU max(0,目标周期需求−库存位置)，按 MOQ 和整箱倍数向上取整后求和')]:
+    for key,label,value,formula in [('reorder_point','补货触发库存',reorder,'日均销量 ×（补货提前期 + 安全天数）'),('inventory_position','计划周期内库存位置',position,'可售库存 + 周期内有明确 ETA 的在途量'),('recommended_replenishment','周期总量法参考补货量',rec,'逐 SKU max(0,目标周期需求−库存位置)，按 MOQ 和整箱倍数向上取整后求和')]:
         metric('inventory',key,label,value,'units',formula,status='estimated' if value is not None else 'missing',reason='需求估算而非采购指令；无 ETA 在途不抵减补货需求' if value is not None else '销售覆盖、周期参数或库存新鲜度不足，不能给出补货数量',missing=replenishment_missing,inputs={'policies':policy,'per_sku':per_sku},datasets=['sales','inventory'])
+    # Operational plans are live inputs. Never put today's shipments into a historical report.
+    if asof == today:
+        plans = batch_inputs or {}
+        # The batch model ignores snapshot ETA. A conflicting aggregate ETA has
+        # no bearing on a dated shipment, or on another SKU's opening balance.
+        invalid_stock = any(item['dataset'] == 'inventory' and item['code'] not in
+                            {'conflicting_inbound_eta', 'conflicting_inventory_snapshot'} for item in issues)
+        verified_sales_days = closed_coverage if 'sales' not in bad else set()
+        batch_plans = []
+        for sku in sorted(expected_skus | set(plans)):
+            units_by_day = sales_by_sku[sku]
+            rate = Fraction(closed_by_sku.get(sku, 0), len(closed)) if full_demand else None
+            problem = ''
+            if sku in stale:
+                problem = '该 SKU 的可售库存快照已过期'
+            elif sku in ambiguous or invalid_stock:
+                problem = '库存记录存在冲突或无效字段，请核对快照'
+            batch_plans.append(calculate_batch_plan(
+                sku, today, BatchInputs.model_validate(plans.get(sku, {})), policy, latest.get(sku),
+                units_by_day, verified_sales_days, rate, problem))
+        modules['inventory']['batch_plans'] = batch_plans
     # Cost version is selected as it was effective on each individual sale date.
     known_cost=D(0);covered_units=D(0);uncovered_units=D(0);cost_lines=[]
     for sale in sales:
@@ -387,8 +416,8 @@ def _calculate_product_metrics(product,records,start_date,end_date,*,now=None,po
         'modules':modules,'sources':list(sources or [])})
 
 
-def calculate_product_metrics(product,records,start_date,end_date,*,now=None,policies=None,coverage=None,tasks=None,events=None,rankings=None,sources=None):
+def calculate_product_metrics(product,records,start_date,end_date,*,now=None,policies=None,coverage=None,tasks=None,events=None,rankings=None,sources=None,batch_inputs=None):
     """Public deterministic calculator; Decimal precision covers all source-schema products."""
     with localcontext() as context:
         context.prec=64
-        return _calculate_product_metrics(product,records,start_date,end_date,now=now,policies=policies,coverage=coverage,tasks=tasks,events=events,rankings=rankings,sources=sources)
+        return _calculate_product_metrics(product,records,start_date,end_date,now=now,policies=policies,coverage=coverage,tasks=tasks,events=events,rankings=rankings,sources=sources,batch_inputs=batch_inputs)

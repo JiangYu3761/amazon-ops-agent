@@ -10,6 +10,8 @@
 
 ## 当前界面
 
+- 「运营工作台 → 销量监控」按站点业务日自动巡检每个 SKU。打开异常可查看实际值、历史基线和排查证据，并直接进入对应板块。7 天和 28 天复盘汇总异常天数、首次出现日期、已核实板块和待跟进事项。[销量巡检规则](docs/data-automation.md#每日销量巡检)
+
 - 全流程 SOP 事项详情升级为逐阶段审批单，包含业务表单、完整审批链、每阶段人员与计划／预计／实际时间、退回修订、附件及历史快照；入口保留产品和筛选上下文。见 [审批单说明](docs/approval-workflows.md)。
 
 - 新增「流程协作」：可点击流程图、时间/地点/人员、动态填写项目、附件上传、指定人员会签/或签/顺序审核、版本和操作记录。只有流程管理员可配置字段与审核人。首次管理员设置与具体边界见 [流程协作说明](docs/process-collaboration.md)。
@@ -21,6 +23,7 @@
 - 销售/广告/库存/成本CSV：下载模板、先校验、预览有效行和错误行、再提交导入。
 - 竞品监控支持五站点的搜索词、ASIN 与商品链接。每四小时按固定邮编采集，老板可回看变化、分派复核和创建任务。支持在运营电脑上用可见浏览器采集并写回工作台。[竞品监控说明](docs/competitor-monitor.md) · [本地浏览器配置与两页试采](docs/competitor-local-browser.md)
 - 常驻Agent入口；默认型号+页面+筛选范围；示例使用规则摘要，服务端可配置外部模型。
+- 「备货与库存」支持分批发货计划：按 SKU 的逐日预计销量、已排货与分次上架计算每批建议新增件数，显示首批可售前和下批延迟上架的缺口。[批次测算口径](docs/data-automation.md#分批备货)
 - 登录后，经营指标由后端统一计算，支持日期范围、公式与输入查看；管理员可在系统设置配置数据源及补货／广告目标参数。SP 广告花费率与全渠道 TACOS、贡献估算与净利润分开说明。
 
 ## 运行模式
@@ -50,7 +53,7 @@ docker compose up --build -d
 
 默认只传当前型号、当前页面及其任务筛选，不传其他页面数据。切换页面或型号切换对话范围；对话ID与产品绑定，拒绝跨产品复用。
 
-显式范围：`@全局`、`@流程`、`@交付清单`（或`@资料`）、`@店铺`、`@页面`、`@广告`、`@库存`、`@活动`、`@利润`、`@售后`、`@合规`、`@竞品`（或 `@排名`）、`@建议`、`@导入`、`@团队`。
+显式范围：`@全局`、`@流程`、`@交付清单`（或`@资料`）、`@销量`、`@店铺`、`@页面`、`@广告`、`@库存`（或 `@备货`）、`@活动`、`@利润`、`@售后`、`@合规`、`@竞品`（或 `@排名`）、`@建议`、`@导入`、`@团队`。
 
 服务端环境变量：
 
@@ -81,6 +84,8 @@ LLM_MODEL=
 | 库存 | date, sku, fulfillable, reserved, inbound, unsellable |
 | 成本 | date, sku, product_cost, first_mile_cost, fba_fee, referral_fee, other_cost |
 
+销售模板可选填 `day_complete`、`sessions` 和 `buy_box_percentage`。已核对整日的 SKU 填 `day_complete=true`，真实零销量填 0。空白或 false 会进入日报核对队列。一个产品的全部已配置 SKU 都齐报时，同一份销售数据也用于备货日均销量。
+
 模板有示例行，导入真实数据前应替换。用户先看预校验结果，再决定提交有效行。后端会再次校验；产品或币种不一致会拒绝本批文件。销售额不等于回款，广告销售不加到总销售额里；退款、税费、仓储与期间费用未接全前不显示净利润。
 
 ## 系统升级
@@ -102,6 +107,7 @@ PYTHONPATH=backend python -m unittest discover -s backend/tests -v
 node frontend/tests/operating-rules.cjs
 python -m py_compile backend/app/*.py
 node --check frontend/app.js
+node --check frontend/sales-monitor.js
 node --check frontend/process.js
 node --check frontend/approvals.js
 # 在运行的 Compose 开发栈上，创建并清理独立测试数据库：
