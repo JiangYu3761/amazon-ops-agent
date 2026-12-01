@@ -30,7 +30,7 @@ jobs:
             extension: exe
           - os: macos-latest
             label: macOS-universal
-            arguments: --mac dmg --universal
+            arguments: --mac dmg --universal -c.mac.identity=-
             extension: dmg
           - os: ubuntu-24.04
             label: Linux-amd64
@@ -39,13 +39,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: desktop/package-lock.json
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: python scripts/build_frontend.py
@@ -63,6 +63,9 @@ jobs:
           HOMA_TEST_NO_SANDBOX: '1'
       - run: npm run package -- ${{ matrix.arguments }}
         working-directory: desktop
+        env:
+          # This job has no signing certificates. Apply an ad-hoc signature to the universal Mac bundle.
+          CSC_FOR_PULL_REQUEST: ${{ runner.os == 'macOS' && 'true' || 'false' }}
       - if: runner.os == 'Windows'
         name: Verify installed Windows shortcut
         shell: pwsh
@@ -73,18 +76,30 @@ jobs:
           $desk = [Environment]::GetFolderPath('DesktopDirectory')
           $link = Join-Path $desk 'HOMA 运营工作台.lnk'
           if (!(Test-Path -LiteralPath $link)) { throw 'Desktop shortcut missing' }
-          $appPath = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
-          if (!(Test-Path -LiteralPath $appPath)) { throw 'Shortcut target missing' }
-          $env:HOMA_TEST_BINARY = $appPath
+          # Launch the Unicode shortcut via the Windows shell, just like a desktop double-click.
+          $probe = Join-Path $env:RUNNER_TEMP 'homa-installed-profile'
+          Start-Process -FilePath $link -ArgumentList "--user-data-dir=`"$probe`""
+          $proc = $null
+          foreach ($try in 1..25) {
+            $proc = Get-CimInstance Win32_Process -Filter "Name='HOMA-Workbench.exe'" |
+              Where-Object { $_.CommandLine -like "*$probe*" -and $_.CommandLine -notlike '*--type=*' } | Select-Object -First 1
+            if ($proc) { break }
+            Start-Sleep -Seconds 1
+          }
+          if (!$proc -or !(Test-Path -LiteralPath $proc.ExecutablePath)) { throw 'Desktop shortcut did not launch HOMA' }
+          $env:HOMA_TEST_BINARY = $proc.ExecutablePath
+          Stop-Process -Id $proc.ProcessId
           node desktop/tests/smoke.cjs
       - if: runner.os == 'macOS'
         name: Verify universal application in DMG
         run: |
-          mount="$RUNNER_TEMP/homa-dmg"
+          mount="/Volumes/HOMA-Desktop-CI-$GITHUB_RUN_ID"
           hdiutil attach desktop/dist/*.dmg -readonly -nobrowse -mountpoint "$mount"
           trap 'hdiutil detach "$mount"' EXIT
-          exe="$mount/HOMA 运营工作台.app/Contents/MacOS/HOMA 运营工作台"
-          lipo -verify_arch arm64 x86_64 "$exe"
+          bundle="$mount/HOMA 运营工作台.app"
+          exe="$bundle/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$bundle/Contents/Info.plist")"
+          lipo "$exe" -verify_arch arm64 x86_64
+          codesign --verify --deep --strict "$bundle"
           HOMA_TEST_BINARY="$exe" node desktop/tests/smoke.cjs
       - if: runner.os == 'Linux'
         name: Verify installed Linux launcher
@@ -92,7 +107,7 @@ jobs:
           dpkg-deb -x desktop/dist/*.deb "$RUNNER_TEMP/homa-deb"
           test -s "$RUNNER_TEMP/homa-deb/usr/share/applications/homa-workbench.desktop"
           HOMA_TEST_BINARY="$RUNNER_TEMP/homa-deb/opt/HOMA 运营工作台/homa-workbench" HOMA_TEST_NO_SANDBOX=1 xvfb-run -a node desktop/tests/smoke.cjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: HOMA-Workbench-${{ matrix.label }}
           path: desktop/dist/*.${{ matrix.extension }}
