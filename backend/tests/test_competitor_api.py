@@ -48,8 +48,11 @@ class CompetitorApiTests(unittest.TestCase):
                         VALUES(%s,%s) RETURNING id""", (product, target)).fetchone()['id']
                     subs.append(sid)
                     conn.execute("""WITH snapshots AS (
-                        INSERT INTO competitor_runs(target_id,scheduled_at,status,observed_at)
-                        SELECT %s,now()-n*interval '1 hour','success',now()-n*interval '1 hour'
+                        INSERT INTO competitor_runs(target_id,scheduled_at,status,observed_at,evidence)
+                        SELECT %s,now()-n*interval '1 hour','success',now()-n*interval '1 hour',
+                           CASE n WHEN 1 THEN '{"collection_source":"local_browser"}'::jsonb
+                                  WHEN 2 THEN '{"collection_source":"server"}'::jsonb
+                                  WHEN 3 THEN '{"collection_source":"private-hostname"}'::jsonb END
                         FROM generate_series(1,%s) n RETURNING id
                         ) INSERT INTO competitor_subscription_runs(subscription_id,run_id)
                         SELECT %s,id FROM snapshots""", (target, n, sid))
@@ -57,6 +60,8 @@ class CompetitorApiTests(unittest.TestCase):
                 second = dashboard_data(conn, product, offset=100)
                 self.assertEqual(first['total_runs'], 103)
                 self.assertEqual(len(first['runs']), 100)
+                self.assertEqual([row['collection_source'] for row in first['runs'][:5]],
+                                 ['local_browser', 'local_browser', 'server', None, None])
                 self.assertEqual(len(second['runs']), 3)
                 self.assertTrue({r['id'] for r in first['runs']}.isdisjoint(r['id'] for r in second['runs']))
                 selected = dashboard_data(conn, product, target_id=subs[1])
@@ -184,5 +189,33 @@ class CompetitorApiTests(unittest.TestCase):
                 self.assertEqual(evidence(pid, rid, user)['data']['pages'], 8)
                 series = trend_data(conn, pid, sid, 7, asin)
                 self.assertEqual((series['max_pages'], series['points'][0]['pages']), (17, 8))
+            finally:
+                conn.rollback()
+
+    def test_online_worker_sources_are_fresh_distinct_and_anonymous(self):
+        from app.competitor_api import dashboard_data
+        from app.db import connection
+        with connection() as conn:
+            try:
+                conn.execute("CREATE TEMP TABLE competitor_worker_heartbeat(worker_id text, updated_at timestamptz)")
+                pid = uuid4()
+
+                def worker():
+                    return dashboard_data(conn, pid)['worker']
+
+                self.assertEqual(worker(), {'last_seen_at': None, 'online': False, 'sources': []})
+                conn.execute("""INSERT INTO competitor_worker_heartbeat VALUES
+                    ('competitor-local-stale',now()-interval '5 minutes'),('competitor-first',now()),
+                    ('competitor-second',now())""")
+                self.assertEqual(worker()['sources'], ['server'])
+                conn.execute("INSERT INTO competitor_worker_heartbeat VALUES ('competitor-local-private-name',now())")
+                mixed = worker()
+                self.assertEqual(set(mixed['sources']), {'local_browser', 'server'})
+                self.assertTrue(mixed['online'])
+                conn.execute("UPDATE competitor_worker_heartbeat SET updated_at=now()-interval '2 minutes'")
+                offline = worker()
+                self.assertFalse(offline['online'])
+                self.assertIsNotNone(offline['last_seen_at'])
+                self.assertEqual(offline['sources'], [])
             finally:
                 conn.rollback()

@@ -10,4 +10,7 @@ for p in out.iterdir():
 for name in ('index.html','styles.css','app.js','analytics.js','analytics.css','competitors.js','competitors.css','deliverables.js','process.js','process.css','approvals.js','approvals.css','approval-templates.json','catalog.json'):
     shutil.copy2(root/'frontend'/name,out/name)
 shutil.copytree(root/'frontend'/'templates',out/'templates')
+(out/'guides').mkdir()
+for guide in ('competitor-local-browser.md','competitor-regions.md'):
+    shutil.copy2(root/'docs'/guide,out/'guides'/guide)
 print('Static workspace prepared in dist/')

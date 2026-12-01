@@ -12,6 +12,7 @@ window.competitorsUI = (() => {
     organic_first_page:'首页自然位', sponsored_first_page:'首页广告位', watched_rank:'已关注商品排名',
     asin:'ASIN', organic_rank:'自然位', sponsored_rank:'广告位', position:'展示顺序', page:'页码'
   };
+  const sourceNames = {server:'服务端采集器', local_browser:'本地浏览器采集器'};
   const marketNames = {US:'美国', CA:'加拿大', UK:'英国', DE:'德国', JP:'日本'};
   const previewLocations = {US:['纽约 · 曼哈顿','10001'],CA:['多伦多 · 金融区','M5X 1A9'],UK:['伦敦 · 伦敦金融城','EC2V 7HH'],DE:['莱茵－鲁尔 · 杜塞尔多夫','40213'],JP:['东京 · 千代田区丸之内','100-0005']};
   const hostByMarket = {US:'amazon.com',CA:'amazon.ca',UK:'amazon.co.uk',DE:'amazon.de',JP:'amazon.co.jp'};
@@ -66,8 +67,52 @@ window.competitorsUI = (() => {
   }
   function actions() {
     align();
-    if(!product(productId) || (mode!=='demo' && !state.data)) return '';
-    return btn(icon('plus')+'添加监控对象','add','',true);
+    const settings=btn('本地浏览器设置','browser-setup');
+    if(!product(productId) || (mode!=='demo' && !state.data)) return settings;
+    return settings+btn(icon('plus')+'添加监控对象','add','',true);
+  }
+  function workerStatus(worker) {
+    if(mode==='demo') return '本机清单草稿';
+    if(!worker?.online) return '采集服务离线';
+    const sources=(worker.sources || []).map(source=>sourceNames[source]).filter(Boolean);
+    return sources.length?'在线 · '+sources.join(' / '):'采集服务在线';
+  }
+  function sourceName(run) {
+    const source=run.evidence?.collection_source ?? run.collection_source;
+    return sourceNames[source] || '历史记录（来源未标注）';
+  }
+  function openBrowserSetup() {
+    const chosen=marketNames[current()?.marketplace]?current().marketplace:'US';
+    const options=Object.entries(marketNames).map(([k,v])=>`<option value="${k}" ${k===chosen?'selected':''}>${e(v)} · ${k}</option>`).join('');
+    const guide='guides/competitor-local-browser.md';
+    modal('本地浏览器设置',`<section class="cm-browser-setup">
+      <p>在用于采集的电脑上，从项目根目录运行下列命令。先安装 Chrome 或 Chromium 和项目后端 Python 依赖。</p>
+      <label class="field">准备的站点<select id="cmBrowserMarket">${options}</select></label>
+      <ol>
+        <li><strong>准备浏览器</strong><p>设置命令会打开专用浏览器窗口。手动选好目标配送邮编，返回终端按回车保存。站点配置保存在本机用户数据目录 <code>HOMA/CompetitorMonitor</code>，终端会显示专用浏览器目录。Cookie 留在采集电脑上，无需上传 Cookie 或开放远程调试端口。</p><pre><code data-cm-command="setup"></code></pre></li>
+        <li><strong>检查配送地</strong><p>核对终端报告的站点、配送地与验证结果。每个要采集的站点均需准备并检查。</p><pre><code data-cm-command="check"></code></pre><p>验证通过后试采两页。试采 JSON 保存在本机 <code>samples/</code> 目录。</p><pre><code data-cm-command="sample"></code></pre></li>
+        <li><strong>启动四小时采集</strong><p>部署管理员先在部署机的 <code>.env</code> 中设 <code>COMPETITOR_WORKER_ENABLED=false</code>，通过下列附加配置重建服务，使数据库端口仅监听回环地址。</p><pre><code>docker compose -f docker-compose.yml -f docker-compose.competitor-local.yml up -d --build</code></pre><p>远端部署请按下方指南连接 SSH 隧道。在采集电脑上设置 <code>DATABASE_URL</code> 指向同一个工作台数据库，再运行下列命令并保持进程运行。观测和页面证据保存在该数据库。</p><pre><code>python scripts/competitor_local_browser.py run</code></pre></li>
+      </ol>
+      <p>启动后刷新竞品监控页，检查服务心跳和最新快照的采集来源。</p>
+      <a id="cmSetupGuide" href="${guide}" target="_blank" rel="noopener noreferrer">查看安装与数据库连接说明</a>
+    </section>`,button('关闭','close-modal'),true);
+    const guideLink=$('#cmSetupGuide');
+    // A source-only preview serves frontend/ without the packaged guides.
+    if(mode!=='server') {
+      const fallback='https://github.com/JiangYu3761/amazon-ops-agent/blob/feature/competitor-monitor/docs/competitor-local-browser.md';
+      fetch(guide,{method:'HEAD'}).then(res=>{
+        if(!res.ok || res.headers.get('content-type')?.includes('text/html')) guideLink.href=fallback;
+      }).catch(()=>{guideLink.href=fallback;});
+    }
+    const select=$('#cmBrowserMarket');
+    function updateCommands() {
+      for(const code of document.querySelectorAll('[data-cm-command]')) {
+        const sample=code.dataset.cmCommand==='sample'?' --keyword "bluetooth speaker" --pages 2':'';
+        code.textContent=`python scripts/competitor_local_browser.py ${code.dataset.cmCommand} --market ${select.value}`+sample;
+      }
+    }
+    select.addEventListener('change',updateCommands);
+    updateCommands();
   }
   const pill = (text, good=false) => `<span class="pill ${good?'info':'warning'}">${e(text)}</span>`;
   function tabsHtml() {
@@ -92,7 +137,7 @@ window.competitorsUI = (() => {
     const active=data.targets.filter(t=>t.active).length;
     const last=data.targets.map(t=>t.last_success_at).filter(Boolean).sort().at(-1);
     const failed=data.targets.filter(t=>t.active && t.last_status==='failed').length;
-    const stats=`<div class="cm-status"><strong>${mode==='demo'?'本机清单草稿':(data.worker?.online?'采集服务在线':'采集服务离线')}</strong><span>${active} 个启用目标 · 每 4 小时一轮</span><span>${mode==='demo'?'静态预览不会执行采集':'最近成功 '+date(last)+'（本机时间）'}</span>${failed?`<span class="pill warning">最近一轮失败 ${failed} 项</span>`:''}${mode==='server'?btn('刷新','refresh'):''}</div>`;
+    const stats=`<div class="cm-status"><strong>${e(workerStatus(data.worker))}</strong><span>${active} 个启用目标 · 每 4 小时一轮</span><span>${mode==='demo'?'静态预览不会执行采集':'最近成功 '+date(last)+'（本机时间）'}</span>${failed?`<span class="pill warning">最近一轮失败 ${failed} 项</span>`:''}${mode==='server'?btn('刷新','refresh'):''}</div>`;
     const options=data.targets.map(t=>`<option value="${e(t.id)}" ${state.target===t.id?'selected':''}>${e(t.value+' · '+scopeText(t))}</option>`).join('');
     const queueFilter=state.tab==='review'?`<label>跟进队列 <select data-cm-filter="queue" title="到复核日包含按产品业务日期已到期且仍待复核的变化">${Object.entries(reviewStates).map(([code,name])=>`<option value="${code}" ${state.reviewState===code?'selected':''}>${name}</option>`).join('')}</select></label>`:'';
     const bar=state.tab==='targets'?'':`<div class="cm-filters"><label>回顾周期 <select data-cm-filter="days">${[7,30,90].map(n=>`<option value="${n}" ${n===state.days?'selected':''}>近 ${n} 天</option>`).join('')}</select></label><label>监控对象 <select data-cm-filter="target"><option value="">全部</option>${options}</select></label>${queueFilter}</div>`;
@@ -176,7 +221,7 @@ window.competitorsUI = (() => {
   function runList(data) {
     const targets=new Map(data.targets.map(t=>[t.id,t]));
     const rows=visible(data.runs.map(r=>({...targets.get(r.target_id),...r})));
-    return trendPanel(data)+`<section class="panel"><div class="panel-head"><h2>采集记录</h2><span class="label">${Number(data.total_runs)} 轮</span></div>${rows.length?`<div class="table-wrap"><table class="task-table"><thead><tr><th>采集时间</th><th>对象 / 配送地</th><th>结果</th><th>采集说明</th><th>页面证据</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${date(r.observed_at)}</td><td>${e(r.value)}<small class="cm-meta">${e(scopeText(r))}</small></td><td>${pill(statuses[r.status]||r.status,['success','succeeded'].includes(r.status))}</td><td>${e(r.error||(r.kind==='keyword'&&r.pages!=null?'实际采集 '+r.pages+' 页':'—'))}</td><td>${btn('查看记录','run',`data-id="${e(r.id)}"`)}</td></tr>`).join('')}</tbody></table></div>`:empty(query?'本页没有匹配的记录':'此范围尚无采集记录','可调整周期或监控对象。')}${pager(data.total_runs)}</section>`;
+    return trendPanel(data)+`<section class="panel"><div class="panel-head"><h2>采集记录</h2><span class="label">${Number(data.total_runs)} 轮</span></div>${rows.length?`<div class="table-wrap"><table class="task-table"><thead><tr><th>采集时间</th><th>对象 / 配送地</th><th>结果</th><th>采集说明</th><th>页面证据</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${date(r.observed_at)}</td><td>${e(r.value)}<small class="cm-meta">${e(scopeText(r))}</small><small class="cm-meta">${e(sourceName(r))}</small></td><td>${pill(statuses[r.status]||r.status,['success','succeeded'].includes(r.status))}</td><td>${e(r.error||(r.kind==='keyword'&&r.pages!=null?'实际采集 '+r.pages+' 页':'—'))}</td><td>${btn('查看记录','run',`data-id="${e(r.id)}"`)}</td></tr>`).join('')}</tbody></table></div>`:empty(query?'本页没有匹配的记录':'此范围尚无采集记录','可调整周期或监控对象。')}${pager(data.total_runs)}</section>`;
   }
   function readable(value) {
     if(value===null || value===undefined) return '未取得';
@@ -338,7 +383,7 @@ window.competitorsUI = (() => {
     const data=snapshotData(run), search=Array.isArray(data.results);
     const facts=search?snapshotTable(data):`<dl class="cm-facts">${Object.entries(data).map(([k,v])=>`<div><dt>${e(fields[k]||k)}</dt><dd>${e(readable(v))}</dd></div>`).join('')}</dl>`;
     const coverage=search?`<p>计划前 ${e(data.requested_pages??run.max_pages??3)} 页 · 实采 ${e(data.pages)} 页 · ${data.results.length} 个结果${run.status==='failed'?' · 部分证据，采集中断':(data.end_reason==='end_of_results'?' · 已到结果末页':'')}</p>`:'';
-    return `<p>${date(run.observed_at)} · ${e(statuses[run.status]||run.status||'')} · ${e([run.value,marketText(run)].filter(Boolean).join(' · '))}</p>${run.error?`<div class="alert">${e(run.error)}</div>`:''}${coverage}<div class="cm-exports"><button type="button" class="btn" data-export="json">下载快照 JSON</button>${search?'<button type="button" class="btn" data-export="csv">导出已采商品 CSV</button>':''}</div>${facts}<div class="cm-source-links">${sourceLinks(run)}</div>${run.evidence?`<details class="cm-evidence"><summary>页面取证片段</summary><div></div></details>`:''}`;
+    return `<p>${date(run.observed_at)} · ${e(statuses[run.status]||run.status||'')} · ${e([run.value,marketText(run)].filter(Boolean).join(' · '))} · 采集来源 ${e(sourceName(run))}</p>${run.error?`<div class="alert">${e(run.error)}</div>`:''}${coverage}<div class="cm-exports"><button type="button" class="btn" data-export="json">下载快照 JSON</button>${search?'<button type="button" class="btn" data-export="csv">导出已采商品 CSV</button>':''}</div>${facts}<div class="cm-source-links">${sourceLinks(run)}</div>${run.evidence?`<details class="cm-evidence"><summary>页面取证片段</summary><div></div></details>`:''}`;
   }
   function bindSnapshot(section,run) {
     section.querySelectorAll('[data-export]').forEach(b=>b.onclick=()=>downloadRun(run,b.dataset.export));
@@ -404,6 +449,7 @@ window.competitorsUI = (() => {
         case 'trend-retry': trend.key='';render();break;
         case 'refresh': invalidate();render();break;
         case 'login': await window.processUI.login();break;
+        case 'browser-setup': openBrowserSetup();break;
         case 'add': await add();break;
         case 'cancel': closeModal();break;
         case 'prev': state.offset=Math.max(0,state.offset-100);render();break;

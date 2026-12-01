@@ -65,7 +65,7 @@ def compare(kind, previous, current, watched_asins=()):
     return changes
 
 
-def claim_target():
+def claim_target(marketplaces=None):
     from .db import connection
     with connection() as conn:
         row = conn.execute("""
@@ -74,10 +74,11 @@ def claim_target():
                      AS subscription_ids
             FROM competitor_targets t
             WHERE t.next_due_at <= now() AND (t.retry_at IS NULL OR t.retry_at <= now())
+              AND (%(markets)s::text[] IS NULL OR t.marketplace = ANY(%(markets)s::text[]))
               AND (t.lease_token IS NULL OR t.lease_expires_at <= now())
               AND EXISTS (SELECT 1 FROM competitor_subscriptions s WHERE s.target_id=t.id AND s.enabled)
             ORDER BY COALESCE(t.retry_at,t.next_due_at),t.id LIMIT 1 FOR UPDATE OF t SKIP LOCKED
-            """).fetchone()
+            """, {'markets': list(marketplaces) if marketplaces is not None else None}).fetchone()
         if not row:
             return None
         # After downtime, sample the current slot. Past pages cannot be reconstructed.
@@ -142,7 +143,9 @@ def _publish(conn, job, snapshot, error, retryable, retry_after_at):
                     SELECT r.id,r.data FROM competitor_runs r
                     JOIN competitor_subscription_runs sr ON r.id=sr.run_id
                     WHERE sr.subscription_id=%s AND r.target_id=%s AND r.status='success'
-                    ORDER BY r.observed_at DESC LIMIT 1""", (sid, job['id'])).fetchone()
+                      AND COALESCE(r.evidence->>'collection_source','server')=%s
+                    ORDER BY r.observed_at DESC LIMIT 1""",
+                    (sid, job['id'], snapshot['evidence']['collection_source'])).fetchone()
             conn.execute("INSERT INTO competitor_subscription_runs(subscription_id,run_id) VALUES(%s,%s)",
                          (sid, run['id']))
             if previous:
@@ -160,7 +163,7 @@ def _publish(conn, job, snapshot, error, retryable, retry_after_at):
     return True
 
 
-def execute_target(job, collector=None):
+def execute_target(job, collector=None, *, source='server'):
     from .db import connection
     snapshot, error, retryable, retry_after_at = None, None, False, None
     try:
@@ -179,20 +182,32 @@ def execute_target(job, collector=None):
             # Browser and HTTP errors can contain arbitrary response bodies or local paths.
             error = '采集失败，请查看采集服务状态。'
             logger.warning('Competitor collection failed (%s)', type(exc).__name__)
+    snapshot = dict(snapshot or {})
+    snapshot['evidence'] = {**(snapshot.get('evidence') or {}), 'collection_source': source}
     with connection() as conn:
         return _publish(conn, job, snapshot, error, retryable, retry_after_at)
 
 
 class CompetitorWorker:
-    def __init__(self):
-        self.worker_id = 'competitor-' + uuid4().hex
+    def __init__(self, *, collector=None, source='server', marketplaces=None):
+        if source not in {'server', 'local_browser'}:
+            raise ValueError('Unknown competitor collection source')
+        if source == 'local_browser' and (collector is None or not marketplaces):
+            raise ValueError('Local browser collection requires a collector and configured marketplaces')
+        self.collector = collector
+        self.source = source
+        self.marketplaces = tuple(marketplaces) if marketplaces is not None else None
+        prefix = 'competitor-local-' if source == 'local_browser' else 'competitor-'
+        self.worker_id = prefix + uuid4().hex
         self.stopping = threading.Event()
+        self._heartbeat_stop = threading.Event()
         self.active = None
-        self.threads = []
+        self.runner = None
+        self.heartbeat_thread = None
 
     def heartbeat(self):
         from .db import connection
-        while not self.stopping.is_set():
+        while not self._heartbeat_stop.is_set():
             try:
                 with connection() as conn:
                     conn.execute("""INSERT INTO competitor_worker_heartbeat(worker_id) VALUES(%s)
@@ -204,16 +219,16 @@ class CompetitorWorker:
                                         WHERE id=%s AND lease_token=%s AND lease_expires_at>now()""", active)
             except Exception:
                 logger.exception('Competitor worker heartbeat unavailable')
-            self.stopping.wait(15)
+            self._heartbeat_stop.wait(15)
 
     def run(self):
         while not self.stopping.is_set():
             try:
-                job = claim_target()
+                job = claim_target(self.marketplaces)
                 if job:
                     self.active = (job['id'], job['lease_token'])
                     try:
-                        execute_target(job)
+                        execute_target(job, collector=self.collector, source=self.source)
                     finally:
                         self.active = None
                     continue
@@ -222,19 +237,22 @@ class CompetitorWorker:
             self.stopping.wait(5)
 
     def start(self):
-        if os.getenv('COMPETITOR_WORKER_ENABLED', 'true').lower() != 'true':
+        if self.source == 'server' and os.getenv('COMPETITOR_WORKER_ENABLED', 'true').lower() != 'true':
             return
-        for target in (self.heartbeat, self.run):
-            thread = threading.Thread(target=target, name='competitor-' + target.__name__, daemon=True)
-            self.threads.append(thread)
-            thread.start()
+        self.heartbeat_thread = threading.Thread(target=self.heartbeat, name='competitor-heartbeat', daemon=True)
+        self.runner = threading.Thread(target=self.run, name='competitor-run', daemon=True)
+        self.heartbeat_thread.start()
+        self.runner.start()
 
-    def stop(self):
+    def stop(self, *, wait=False):
         self.stopping.set()
-        if not self.threads:
+        if not self.runner:
             return
-        for thread in self.threads:
-            thread.join(timeout=3)
+        # An operator closing a local runner can finish the current page sequence
+        # while its database lease continues to be renewed.
+        self.runner.join(timeout=None if wait else 3)
+        self._heartbeat_stop.set()
+        self.heartbeat_thread.join(timeout=None if wait else 3)
         from .db import connection
         try:
             with connection() as conn:

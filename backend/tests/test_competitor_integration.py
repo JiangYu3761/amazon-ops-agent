@@ -120,6 +120,30 @@ class CompetitorIntegrationTests(unittest.TestCase):
         self.assertTrue(execute_target(job, collector=collector))
         collector.assert_called_once_with('US', 'asin', self.asin, '10001', 1)
 
+    def test_local_browser_claims_configured_markets_and_keeps_its_own_baseline(self):
+        from app.competitor_worker import claim_target, execute_target
+
+        self.subscribe(0)
+        self.assertIsNone(claim_target(('JP',)))
+        server_job = claim_target()
+        self.collect(server_job, 39.99)
+        target_id = server_job['id']
+        with self.db() as conn:
+            # Pre-existing server observations do not have a source tag.
+            conn.execute("UPDATE competitor_runs SET evidence=evidence-'collection_source' WHERE target_id=%s",
+                         (target_id,))
+        for source, price, changes in [('local_browser', 50, 0), ('local_browser', 49, 1), ('server', 39.99, 1)]:
+            with self.db() as conn:
+                conn.execute("UPDATE competitor_targets SET next_due_at=now() WHERE id=%s", (target_id,))
+            job = claim_target(('US',))
+            self.assertIsNotNone(job)
+            snapshot = {'data': {'price': price, 'currency': 'USD', 'title': 'Fixture'},
+                        'evidence': {'location': '10001'}}
+            self.assertTrue(execute_target(job, collector=Mock(return_value=snapshot), source=source))
+            dashboard = self.dashboard(0)
+            self.assertEqual(dashboard['runs'][0]['collection_source'], source)
+            self.assertEqual(dashboard['total_changes'], changes)
+
     def test_product_subscriptions_history_and_idempotent_review_task(self):
         from app.competitor_worker import claim_target
 

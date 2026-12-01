@@ -185,10 +185,19 @@ def dashboard_data(conn, product_id, days=7, target_id=None, offset=0, review_st
           'task_id',c.task_id,'task_status',task.status) AS review''' + change_from +
         'ORDER BY r.observed_at DESC,c.id' + paging, filters).fetchall()
     runs = conn.execute('''SELECT r.id,s.id AS target_id,t.kind,t.value,t.marketplace,t.postal_code,t.max_pages,s.label,
-        r.status,r.error,r.observed_at,r.scheduled_at,r.data->'pages' AS pages''' + run_from + 'ORDER BY r.observed_at DESC,r.id' + paging, filters).fetchall()
-    worker = conn.execute("""SELECT max(updated_at) AS last_seen_at,
-        COALESCE(max(updated_at) > now() - interval '1 minute', false) AS online
-        FROM competitor_worker_heartbeat""").fetchone()
+        r.status,r.error,r.observed_at,r.scheduled_at,r.data->'pages' AS pages,
+        CASE WHEN r.evidence->>'collection_source' IN ('server','local_browser')
+             THEN r.evidence->>'collection_source' END AS collection_source''' + run_from + 'ORDER BY r.observed_at DESC,r.id' + paging, filters).fetchall()
+    worker = conn.execute("""WITH heartbeats AS (
+            SELECT updated_at, updated_at > now() - interval '1 minute' AS fresh,
+                CASE WHEN worker_id LIKE 'competitor-local-%' THEN 'local_browser'
+                     WHEN worker_id LIKE 'competitor-%' THEN 'server' END AS source
+            FROM competitor_worker_heartbeat
+        )
+        SELECT max(updated_at) AS last_seen_at, COALESCE(bool_or(fresh), false) AS online,
+            COALESCE(array_agg(DISTINCT source ORDER BY source) FILTER (WHERE fresh AND source IS NOT NULL),
+                     ARRAY[]::text[]) AS sources
+        FROM heartbeats""").fetchone()
     return dict(targets=targets, changes=changes, runs=runs, worker=worker,
                 total_changes=conn.execute('SELECT count(*) AS n' + change_from, filters).fetchone()['n'],
                 total_runs=conn.execute('SELECT count(*) AS n' + run_from, filters).fetchone()['n'],

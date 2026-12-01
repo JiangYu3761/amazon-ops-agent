@@ -516,8 +516,7 @@ def _product(markup, requested, market):
                   "display_price": price_text, "rating_text": source_rating}
 
 
-def collect(marketplace, kind, value, postal_code, max_pages=3):
-    """Return one complete observation or raise CollectionError without partial rankings."""
+def _validated_value(marketplace, kind, value, postal_code, max_pages):
     if marketplace not in MARKETS or kind not in {"keyword", "asin"}:
         raise CollectionError("不支持的市场或采集类型", "invalid_target")
     if type(max_pages) is not int or not 1 <= max_pages <= 17:
@@ -525,6 +524,12 @@ def collect(marketplace, kind, value, postal_code, max_pages=3):
     value = (value or "").strip()
     if not value or not postal_code or (kind == "asin" and not ASIN.fullmatch(value)):
         raise CollectionError("无效的监控对象或邮编", "invalid_target")
+    return value
+
+
+def collect(marketplace, kind, value, postal_code, max_pages=3):
+    """Return one complete observation or raise CollectionError without partial rankings."""
+    value = _validated_value(marketplace, kind, value, postal_code, max_pages)
     try:
         with sync_playwright() as playwright:
             with playwright.chromium.launch(executable_path=shutil.which("chromium"), headless=True) as browser:

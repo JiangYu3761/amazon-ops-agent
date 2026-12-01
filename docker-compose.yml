@@ -93,6 +93,8 @@ services:
     volumes:
       - ./frontend:/usr/share/nginx/html:ro
       - ./frontend/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./docs/competitor-local-browser.md:/usr/share/nginx/guides/competitor-local-browser.md:ro
+      - ./docs/competitor-regions.md:/usr/share/nginx/guides/competitor-regions.md:ro
     depends_on:
       - api
     ports:
