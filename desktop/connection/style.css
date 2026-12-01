@@ -1,0 +1,19 @@
+:root { color-scheme: light; font-family: Inter, -apple-system, BlinkMacSystemFont, "Microsoft YaHei", sans-serif; color: #182236; background: #f5f6f9; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 600px; margin: 0 auto; padding: 32px 38px 24px; }
+header { display: flex; align-items: center; gap: 9px; font-size: 14px; }
+header img { width: 34px; height: 34px; }
+h1 { font-size: 29px; line-height: 1.25; margin: 27px 0 20px; }
+label { display: block; font-size: 14px; font-weight: 600; margin: 0 0 8px; }
+input { width: 100%; height: 44px; padding: 0 12px; border: 1px solid #b9bfd2; border-radius: 8px; font: inherit; color: inherit; }
+button { font: inherit; cursor: pointer; border: 0; }
+:focus-visible { outline: 3px solid #927ff7; outline-offset: 2px; }
+#address-help { margin: 8px 0 16px; font-size: 13px; color: #535f75; line-height: 1.6; }
+.primary { font-weight: 600; border-radius: 8px; background: #6049cc; color: white; width: 100%; min-height: 43px; }
+.primary:hover { background: #4d3aad; }
+button:disabled { opacity: .6; cursor: wait; }
+#status { min-height: 1.5em; font-size: 13px; line-height: 1.5; margin: 10px 0 16px; }
+#status.error { color: #99423b; }
+footer { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid #dce0ea; padding-top: 12px; gap: 16px; }
+footer button { color: #4c3ab2; background: transparent; padding: 7px 0; font-size: 13px; }

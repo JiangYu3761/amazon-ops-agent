@@ -1,0 +1,73 @@
+{
+  "name": "homa-workbench",
+  "version": "1.0.0",
+  "private": true,
+  "description": "HOMA 亚马逊运营工作台桌面应用",
+  "author": "HOMA",
+  "homepage": "https://github.com/JiangYu3761/amazon-ops-agent",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/*.test.cjs",
+    "package": "electron-builder --publish never",
+    "smoke": "node tests/smoke.cjs"
+  },
+  "devDependencies": {
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0",
+    "playwright-core": "1.65.1"
+  },
+  "build": {
+    "appId": "com.homa.ops.workbench",
+    "productName": "HOMA 运营工作台",
+    "artifactName": "HOMA-Workbench-${version}-${os}-${arch}.${ext}",
+    "files": [
+      "*.cjs",
+      "connection/**",
+      "assets/icon.png"
+    ],
+    "extraResources": [
+      {
+        "from": "../dist",
+        "to": "workspace"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "assets/icon.ico",
+      "executableName": "HOMA-Workbench"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "HOMA 运营工作台"
+    },
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.business",
+      "icon": "assets/icon.icns"
+    },
+    "linux": {
+      "target": "deb",
+      "category": "Office",
+      "executableName": "homa-workbench",
+      "icon": "assets/icon.png",
+      "syncDesktopName": true
+    },
+    "deb": {
+      "maintainer": "HOMA <noreply@users.noreply.github.com>"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "JiangYu3761",
+      "repo": "amazon-ops-agent"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/JiangYu3761/amazon-ops-agent.git"
+  },
+  "desktopName": "homa-workbench.desktop"
+}
