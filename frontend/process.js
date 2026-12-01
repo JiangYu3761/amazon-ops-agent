@@ -16,10 +16,11 @@ window.processUI = (() => {
   function invalidate(){data=null;loadedProduct=null;loadingProduct=null;loadError='';generation++;}
   async function session(){
     if(authBusy||mode!=='server')return;
+    const previousUser=auth.user?.id;
     authBusy=true;authAttempted=true;
     try{auth=await api('/api/workflow-auth/session');authReady=true;}
     catch(err){authReady=false;toast('流程登录服务暂不可用：'+err.message)}
-    finally{authBusy=false;identity();if(view==='process'&&loadedProduct||view==='workflow')render();}
+    finally{authBusy=false;identity();if(previousUser!==auth.user?.id)window.competitorsUI?.invalidate();if(view==='ranking'||view==='process'&&loadedProduct||view==='workflow')render();}
   }
   function identity(){
     const el=$('#workflowIdentity');if(!el)return;
