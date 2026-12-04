@@ -66,7 +66,7 @@ jobs:
       SYNC_WORKER_ENABLED: 'false'
       WORKFLOW_SETUP_TOKEN: ci-only-disposable-workflow-setup
       WORKFLOW_COOKIE_SECURE: 'false'
-      WORKFLOW_UPLOAD_DIR: ${{ runner.temp }}/homa-monitor-uploads
+      WORKFLOW_UPLOAD_DIR: /tmp/homa-monitor-uploads
     steps:
       - uses: actions/checkout@v7
         with:
