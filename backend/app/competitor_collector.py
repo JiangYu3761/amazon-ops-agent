@@ -5,11 +5,14 @@ import unicodedata
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from lxml import etree, html
 from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout, sync_playwright
 
+from .competitor_evidence import (
+    EvidenceCaptureError, capture_public_html, capture_screenshot, coverage, utc_now,
+)
 from .competitor_regions import MARKETS
 from .competitor_tls import system_tls
 
@@ -264,9 +267,13 @@ def _public_markup(element, market, asin=None):
             if attrs.get(key):
                 elem.set(key, attrs[key])
         classes = [name for name in attrs.get("class", "").split()
-                   if re.fullmatch(r"(?:a|s|puis)-[a-z0-9-]+", name, re.I)]
+                   if name == "AdHolder" or re.fullmatch(r"(?:a|s|puis)-[a-z0-9-]+", name, re.I)]
         if classes:
             elem.set("class", " ".join(classes))
+        if ASIN.fullmatch(attrs.get("data-asin", "")):
+            elem.set("data-asin", attrs["data-asin"])
+        if attrs.get("data-component-type") in {"s-search-result", "s-sponsored-label-marker", "sp-sponsored-result"}:
+            elem.set("data-component-type", attrs["data-component-type"])
         if elem.tag == "img":
             url = _image_url(attrs.get("src")) or _image_url(attrs.get("data-src"))
             if url:
@@ -563,11 +570,244 @@ def _browser_failure(exc):
     return CollectionError("浏览器未能打开或核实完整页面，请检查浏览器、网络与站点页面状态", "browser_error")
 
 
+def _record_check(record, code, label, status, detail):
+    entry = {"code": code, "label": label, "status": status, "detail": detail}
+    for index, existing in enumerate(record["checks"]):
+        if existing["code"] == code:
+            record["checks"][index] = entry
+            return
+    record["checks"].append(entry)
+
+
+def _page_record(number, url, postal, kind):
+    checks = [("http_response", "页面响应"), ("page_origin", "目标站点"),
+              ("delivery_location", "配送邮编")]
+    checks += ([("query_url", "搜索链接"), ("query_visible", "页面显示的搜索词"),
+                ("query_correction", "搜索词纠正"), ("result_cards", "商品卡片"),
+                ("page_number", "页码与分页"), ("unique_results", "重复页面")]
+               if kind == "keyword" else [("product_identity", "商品 ASIN")])
+    checks += [("screenshot", "完整页面截图"), ("public_html", "清理后的公开页面 HTML"),
+               ("capture_stability", "同次页面取证一致性")]
+    return {"page": number, "url": url, "requested_url": url, "actual_url": None,
+            "actual_keyword": None, "actual_page": None, "location_label": None,
+            "delivery_location": None, "requested_postal_code": postal,
+            "http_status": None, "status": "failed", "captured_at": utc_now(),
+            "item_count": None, "organic_count": None, "sponsored_count": None,
+            "checks": [{"code": code, "label": label, "status": "unknown", "detail": "尚未完成此项核验"}
+                       for code, label in checks]}
+
+
+def _observed_url(page):
+    """Keep observed page identity, never authentication query strings or fragments."""
+    value = page.url
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = urlsplit(value)
+        # Search identity and filters are useful evidence. Tracking/session
+        # parameters on redirects are not part of the public observation.
+        params = parse_qs(parsed.query)
+        public = {key: values for key, values in params.items()
+                  if key in {"k", "page", "language", "s", "rh", "i", "node", "field-keywords"}}
+        return urlunsplit((parsed.scheme, parsed.netloc.rsplit("@", 1)[-1], parsed.path,
+                           urlencode(public, doseq=True), ""))
+    except ValueError:
+        return None
+
+
+def _visible_context(page):
+    """Read only visible public query, pager and delivery labels from this visit."""
+    context = page.evaluate("""() => {
+        const visible = node => node && node.getClientRects().length > 0 &&
+            getComputedStyle(node).visibility !== 'hidden' && getComputedStyle(node).display !== 'none';
+        const compact = value => (value || '').replace(/\\s+/g, ' ').trim();
+        const input = [...document.querySelectorAll('#twotabsearchtextbox, input[name="field-keywords"], input[name="k"]')]
+            .find(node => node.type !== 'hidden' && visible(node));
+        const label = document.querySelector('#glow-ingress-line2');
+        const selected = [...document.querySelectorAll('.s-pagination-selected')].find(visible);
+        const summary = [...document.querySelectorAll('[data-component-type="s-result-info-bar"]')].find(visible);
+        const search = document.querySelector('#search');
+        const correction = [];
+        const markers = document.querySelectorAll('[data-component-type*="spell"], .s-spell-correction, #s-spell-correction, #s-suggestion');
+        for (const node of markers) if (visible(node)) {
+            const text = compact(node.innerText);
+            if (text) correction.push(text.slice(0, 500));
+        }
+        if (search) for (const node of search.querySelectorAll('span, a')) {
+            if (node.children.length || !visible(node) || node.closest('[data-component-type="s-search-result"]')) continue;
+            const text = compact(node.innerText);
+            if (/^(showing results for|search instead for|did you mean|ergebnisse f[üu]r|stattdessen suchen nach|もしかして|次の検索結果を表示|r[ée]sultats pour|rechercher plut[ôo]t)/i.test(text))
+                correction.push(text.slice(0, 500));
+        }
+        return {keyword: input ? compact(input.value) : null,
+                location_label: visible(label) ? compact(label.innerText) : null,
+                selected_page: selected ? compact(selected.innerText) : null,
+                result_summary: summary ? compact(summary.innerText) : null,
+                corrections: [...new Set(correction)],
+                locale: document.documentElement.lang || navigator.language,
+                viewport_width: window.innerWidth, viewport_height: window.innerHeight};
+    }""")
+    if not isinstance(context, dict):
+        return {"keyword": None, "location_label": None, "selected_page": None,
+                "result_summary": None, "corrections": None, "locale": None,
+                "viewport_width": None, "viewport_height": None}
+    return {key: context.get(key) if isinstance(context.get(key), str) else None
+            for key in ("keyword", "location_label", "selected_page", "result_summary", "locale")} | {
+                "corrections": context.get("corrections") if isinstance(context.get("corrections"), list) else None,
+                **{key: context.get(key) if type(context.get(key)) is int and context[key] > 0 else None
+                   for key in ("viewport_width", "viewport_height")}}
+
+
+def _normalized_query(value):
+    return " ".join(unicodedata.normalize("NFKC", value or "").split()).casefold()
+
+
+def _displayed_keyword(context):
+    summary = context.get("result_summary") or ""
+    # Amazon's result-count bar normally quotes the effective search term.
+    # A different value is evidence of an automatic correction even if the
+    # original input value has not changed.
+    quoted = re.findall(r'["“「]([^"”」]+)["”」]', summary)
+    return quoted[-1].strip() if quoted else None
+
+
+def _apply_context(record, context, page, kind):
+    record["actual_url"] = _observed_url(page)
+    record["location_label"] = context.get("location_label")
+    record["delivery_location"] = record["location_label"]
+    record["locale"] = context.get("locale")
+    width, height = context.get("viewport_width"), context.get("viewport_height")
+    record["viewport"] = {"width": width, "height": height} if width and height else None
+    if kind == "keyword":
+        record["visible_keyword"] = context.get("keyword")
+        record["displayed_keyword"] = _displayed_keyword(context)
+        record["actual_keyword"] = record["displayed_keyword"] or record["visible_keyword"]
+        selected = context.get("selected_page")
+        if selected and selected.isdecimal():
+            record["actual_page"] = int(selected)
+        else:
+            params = parse_qs(urlsplit(record["actual_url"] or "").query)
+            number = params.get("page", ["1"])[0]
+            record["actual_page"] = int(number) if number.isdecimal() and params.get("k") else None
+    elif record["actual_url"]:
+        record["actual_page"] = 1
+
+
+def _verify_query(record, context, value, number, host):
+    parsed = urlsplit(record["actual_url"] or "")
+    params = parse_qs(parsed.query)
+    url_matches = (parsed.scheme == "https" and parsed.netloc.lower() in {host, host + ":443"}
+                   and parsed.path.rstrip("/") == "/s" and params.get("k") == [value]
+                   and params.get("page", ["1"]) == [str(number)])
+    _record_check(record, "query_url", "搜索链接", "passed" if url_matches else "failed",
+                  "链接中的搜索词与页码匹配" if url_matches else "实际链接中的搜索词、页码或路径与请求不符")
+    if not url_matches:
+        raise CollectionError("搜索词或页码与请求不符", "page_mismatch")
+    keyword = context.get("keyword")
+    matches = bool(keyword) and _normalized_query(keyword) == _normalized_query(value)
+    _record_check(record, "query_visible", "页面显示的搜索词",
+                  "passed" if matches else ("failed" if keyword else "unknown"),
+                  f"页面搜索框显示：{keyword}" if keyword else "没有读取到可见搜索框的搜索词，不能仅凭链接确认")
+    if not matches:
+        raise CollectionError("页面可见搜索词与请求不符或无法核实", "query_unverified")
+    displayed = record.get("displayed_keyword")
+    corrections = context.get("corrections")
+    corrected = bool(corrections) or bool(displayed and _normalized_query(displayed) != _normalized_query(value))
+    _record_check(record, "query_correction", "搜索词纠正",
+                  "failed" if corrected else ("unknown" if corrections is None else "passed"),
+                  ("页面出现搜索词纠正或建议，需人工核对有效搜索词" if corrected else
+                   "无法核实页面搜索词纠正状态" if corrections is None else "未发现搜索词被改写的提示"))
+    if corrected or corrections is None:
+        raise CollectionError("页面搜索词被纠正或无法核实有效搜索词", "query_unverified")
+
+
+def _public_page_fragments(markup, marketplace, kind):
+    """Exclude navigation, account details, forms, scripts and browser state."""
+    doc = _document(markup)
+    if kind == "keyword":
+        nodes = doc.xpath(f"//*[{_class('s-main-slot')}] | //*[@data-component-type='s-search-result' "
+                          "or @data-component-type='s-result-info-bar' or @data-component-type='s-search-no-results' "
+                          f"or @id='noResultsTitle'] | //*[{_class('s-pagination-strip')}]")
+    else:
+        public_ids = {"productTitle", "corePriceDisplay_desktop_feature_div", "corePrice_feature_div",
+                      "priceblock_ourprice", "priceblock_dealprice", "feature-bullets", "availability",
+                      "acrPopover", "acrCustomerReviewText", "SalesRank", "detailBullets_feature_div",
+                      "detailBulletsWrapper_feature_div", "landingImage", "imgBlkFront", "sellerProfileTriggerId",
+                      "mir-layout-DELIVERY_BLOCK-slot-PRIMARY_DELIVERY_MESSAGE_LARGE", "deliveryBlockMessage"}
+        nodes = doc.xpath("//*[@id]")
+        nodes = [node for node in nodes if node.get("id") in public_ids or node.get("id", "").startswith(("couponText", "couponBadge"))]
+    selected = set(nodes)
+    return [_public_markup(node, marketplace) for node in nodes
+            if not any(parent in selected for parent in node.iterancestors())]
+
+
+def _capture_page(record, page, marketplace, kind, artifacts, markup=None, fragments=None, context=None):
+    """Capture exactly this visit; a failed capture never triggers navigation or retry."""
+    errors = []
+    record["captured_at"] = utc_now()
+    try:
+        metadata, artifact = capture_screenshot(page, record["page"])
+        record["screenshot"] = metadata
+        record["captured_at"] = metadata["captured_at"]
+        artifacts.append(artifact)
+        _record_check(record, "screenshot", "完整页面截图", "passed", "已保存本次页面的完整 JPEG 截图")
+    except (BrowserError, EvidenceCaptureError) as exc:
+        detail = str(exc) if isinstance(exc, EvidenceCaptureError) else "浏览器未能生成完整页面截图"
+        errors.append(detail)
+        _record_check(record, "screenshot", "完整页面截图", "failed", detail)
+    html_read = True
+    if fragments is None:
+        try:
+            markup = markup if isinstance(markup, str) else page.content()
+            if not isinstance(markup, str):
+                raise CollectionError("没有读取到当前页面 HTML")
+            fragments = _public_page_fragments(markup, marketplace, kind)
+        except (BrowserError, CollectionError):
+            fragments = []
+            html_read = False
+    if context is not None and record.get("screenshot"):
+        try:
+            after_markup = page.content()
+            after_context = _visible_context(page)
+            stable = (isinstance(after_markup, str) and _observed_url(page) == record.get("actual_url")
+                      and after_context == context
+                      and _public_page_fragments(after_markup, marketplace, kind) == fragments)
+            _record_check(record, "capture_stability", "同次页面取证一致性", "passed" if stable else "failed",
+                          "截图前后的公开商品、搜索词、配送地和页面链接一致" if stable else
+                          "截图过程中页面内容或身份发生变化，不能作为已验证结果")
+            if not stable:
+                errors.append("截图过程中页面内容或身份发生变化")
+        except (BrowserError, CollectionError):
+            errors.append("无法核对截图前后的页面内容是否一致")
+            _record_check(record, "capture_stability", "同次页面取证一致性", "failed", errors[-1])
+    try:
+        public_metadata = {key: record.get(key) for key in (
+            "page", "requested_url", "actual_url", "actual_keyword", "actual_page", "location_label",
+            "requested_postal_code", "http_status", "captured_at", "item_count", "organic_count",
+            "sponsored_count", "viewport", "locale", "screenshot", "error")}
+        public_metadata["checks"] = [dict(check) for check in record["checks"] if check["code"] != "public_html"]
+        public_metadata["html_verification_note"] = "HTML 文件自身的保存结果和哈希由该次采集记录核验，本文件不包含自身校验项。"
+        public_metadata["html_scope"] = "cleaned_public_results_not_original_source"
+        metadata, artifact = capture_public_html(record["page"], public_metadata, fragments)
+        record["html"] = metadata
+        record["html_scope"] = public_metadata["html_scope"]
+        artifacts.append(artifact)
+        if html_read:
+            _record_check(record, "public_html", "清理后的公开页面 HTML", "passed", "已保存清理后的公开页面片段及核验信息")
+        else:
+            errors.append("页面 HTML 无法读取，HTML 附件仅包含失败核验信息")
+            _record_check(record, "public_html", "清理后的公开页面 HTML", "failed", errors[-1])
+    except EvidenceCaptureError as exc:
+        errors.append(str(exc))
+        _record_check(record, "public_html", "清理后的公开页面 HTML", "failed", str(exc))
+    return errors
+
+
 def _collect_pages(page, marketplace, kind, value, postal_code, max_pages=3):
     host = MARKETS[marketplace]["domain"]
     base = f"https://{host}"
     accepted = False
-    pages, results = [], []
+    pages, results, artifacts = [], [], []
     seen_pages = set()
     organic = sponsored = 0
     page_limit = max_pages if kind == "keyword" else 1
@@ -576,53 +816,118 @@ def _collect_pages(page, marketplace, kind, value, postal_code, max_pages=3):
             path = "/s?" + urlencode({"k": value, "page": number}) if kind == "keyword" else "/dp/" + value
             page_name = f"搜索第 {number} 页" if kind == "keyword" else "ASIN 商品页"
             stage = page_name + " · 打开目标页"
+            record = _page_record(number, base + path, postal_code, kind)
+            markup = context = fragments = None
+            capture_attempted = False
             status = None
             status = _open(page, base + path, host)
+            record["http_status"] = status
+            record["actual_url"] = _observed_url(page)
+            if type(status) is not int or not 200 <= status < 400:
+                _record_check(record, "http_response", "页面响应", "unknown", "无法核实本次页面响应状态")
+                raise CollectionError("无法核实本次页面响应状态", "http_error")
+            _record_check(record, "http_response", "页面响应", "passed", f"页面已响应（HTTP {status}）")
+            _record_check(record, "page_origin", "目标站点", "passed", f"页面来自 {host}")
             stage = page_name + " · 读取配送地"
             label = page.locator(LOCATION).inner_text()
+            record["location_label"] = record["delivery_location"] = label.strip()
             if number == 1 and not _location_matches(label, postal_code, marketplace, False):
                 stage = page_name + " · 设置配送邮编"
                 accepted = _apply_postal(page, host, marketplace, postal_code)
                 stage = page_name + " · 设置配送地后重载目标页"
                 status = None
                 status = _open(page, base + path, host)
+                record["http_status"] = status
+                record["actual_url"] = _observed_url(page)
+                if type(status) is not int or not 200 <= status < 400:
+                    _record_check(record, "http_response", "页面响应", "unknown", "无法核实重载页面的响应状态")
+                    raise CollectionError("无法核实重载页面的响应状态", "http_error")
+                _record_check(record, "http_response", "页面响应", "passed", f"页面已响应（HTTP {status}）")
                 stage = page_name + " · 确认配送邮编"
                 label = page.locator(LOCATION).inner_text()
+                record["location_label"] = record["delivery_location"] = label.strip()
             if not _location_matches(label, postal_code, marketplace, accepted):
+                _record_check(record, "delivery_location", "配送邮编", "failed", f"页面配送地：{label.strip()}")
                 raise CollectionError("页面配送地与目标邮编不符或无法核实", "location_unverified")
-            evidence = {"url": base + path, "delivery_location": label.strip(), "requested_postal_code": postal_code,
-                        "http_status": status}
             if kind == "asin":
                 stage = page_name + " · 加载商品标题"
                 page.locator("#productTitle").wait_for()
                 stage = page_name + " · 核实 ASIN 与商品字段"
-                data, detail = _product(page.content(), value, marketplace)
-                return {"data": data, "evidence": {"pages": [{**evidence, **detail}]}}
-            stage = page_name + " · 核对搜索词与页码"
-            params = parse_qs(urlsplit(page.url).query)
-            if params.get("k") != [value] or params.get("page", ["1"]) != [str(number)]:
-                raise CollectionError("搜索词或页码与请求不符", "page_mismatch")
-            stage = page_name + " · 加载商品卡"
-            page.locator('[data-component-type="s-search-result"], [data-component-type="s-search-no-results"], #noResultsTitle').first.wait_for(state="attached")
-            stage = page_name + " · 解析商品卡与分页"
-            rows, items, more, search_evidence = _search_page(page.content(), number, organic, sponsored, marketplace)
-            page_asins = tuple(row["asin"] for row in rows)
-            if page_asins in seen_pages:
-                raise CollectionError("不同页码返回了同一组结果", "page_mismatch")
-            seen_pages.add(page_asins)
-            sponsored += sum(1 for row in rows if row["sponsored_rank"] is not None)
-            organic += sum(1 for row in rows if row["organic_rank"] is not None)
+            else:
+                stage = page_name + " · 加载商品卡"
+                page.locator('[data-component-type="s-search-result"], [data-component-type="s-search-no-results"], #noResultsTitle').first.wait_for(state="attached")
+            context = _visible_context(page)
+            _apply_context(record, context, page, kind)
+            actual_origin = urlsplit(record["actual_url"] or "")
+            if actual_origin.scheme != "https" or actual_origin.netloc.lower() not in {host, host + ":443"}:
+                _record_check(record, "page_origin", "目标站点", "failed", "页面加载后跳转至其他站点")
+                raise CollectionError("页面跳转至其他站点", "page_mismatch")
+            visible_label = context.get("location_label")
+            if not visible_label or not _location_matches(visible_label, postal_code, marketplace, accepted):
+                _record_check(record, "delivery_location", "配送邮编", "failed" if visible_label else "unknown",
+                              "可见配送地与目标邮编不符" if visible_label else "无法读取可见配送地")
+                raise CollectionError("页面可见配送地与目标邮编不符或无法核实", "location_unverified")
+            _record_check(record, "delivery_location", "配送邮编", "passed", f"已核实可见配送地：{visible_label}")
+            markup = page.content()
+            if kind == "asin":
+                data, detail = _product(markup, value, marketplace)
+                record.update(detail, item_count=1, organic_count=0, sponsored_count=0)
+                _record_check(record, "product_identity", "商品 ASIN", "passed", f"页面选中的 ASIN 为 {value}")
+            else:
+                stage = page_name + " · 核对搜索词与页码"
+                _verify_query(record, context, value, number, host)
+                stage = page_name + " · 解析商品卡与分页"
+                rows, items, more, search_evidence = _search_page(markup, number, organic, sponsored, marketplace)
+                record.update(search_evidence, items=items, has_next=more, item_count=len(rows),
+                              organic_count=sum(row["organic_rank"] is not None for row in rows),
+                              sponsored_count=sum(row["sponsored_rank"] is not None for row in rows))
+                _record_check(record, "result_cards", "商品卡片", "passed", f"已识别 {len(rows)} 张商品卡片；广告和自然位分别计数")
+                _record_check(record, "page_number", "页码与分页", "passed",
+                              f"已核实第 {number} 页" + ("，页面明确显示结果末页" if more is False else
+                                                   "，存在下一页" if more else "，末页状态未知，继续至请求深度"))
+                # Sponsored cards may change on every visit. Reject duplicate
+                # natural sequences even when a different ad masks the repeat.
+                page_asins = tuple(row["asin"] for row in rows if row["organic_rank"] is not None)
+                page_asins = page_asins or tuple(row["asin"] for row in rows)
+                if page_asins in seen_pages:
+                    _record_check(record, "unique_results", "重复页面", "failed", "不同页码返回了相同的自然商品序列")
+                    raise CollectionError("不同页码返回了同一组结果", "page_mismatch")
+                seen_pages.add(page_asins)
+                _record_check(record, "unique_results", "重复页面", "passed", "本页商品序列未与已访问页重复")
+            fragments = _public_page_fragments(markup, marketplace, kind)
+            stage = page_name + " · 保存并核验同次页面证据"
+            capture_attempted = True
+            errors = _capture_page(record, page, marketplace, kind, artifacts, markup, fragments, context)
+            if errors:
+                raise CollectionError("；".join(errors), "evidence_failed")
+            if any(check["status"] != "passed" for check in record["checks"]):
+                raise CollectionError("页面存在未通过的核验项目", "verification_failed")
+            record["status"] = "passed"
+            pages.append(record)
+            if kind == "asin":
+                return {"data": data, "evidence": {"pages": pages,
+                        "verification": coverage(pages, 1, "depth_limit"), "_artifacts": artifacts}}
+            sponsored += record["sponsored_count"]
+            organic += record["organic_count"]
             results.extend(rows)
-            pages.append({**evidence, **search_evidence, "page": number, "items": items, "has_next": more})
             if more is False:
                 break
     except (CollectionError, BrowserError) as exc:
         failure = exc if isinstance(exc, CollectionError) else _browser_failure(exc)
         status = failure.http_status or status
         prefix = f"{stage}（HTTP {status}）" if status else stage
+        record["status"] = "failed"
+        record["http_status"] = status
+        record["actual_url"] = _observed_url(page)
+        if context is None:
+            try:
+                context = _visible_context(page)
+                _apply_context(record, context, page, kind)
+            except BrowserError:
+                pass
         evidence = {"stage": stage, "http_status": status, "url": base + path, "requested_postal_code": postal_code,
-                    "pages": pages, "results": results, "completed_pages": len(pages),
-                    "failed_page": number, "requested_pages": page_limit}
+                    "pages": pages, "results": results, "completed_pages": sum(item["status"] == "passed" for item in pages),
+                    "failed_page": number, "requested_pages": page_limit, "_artifacts": artifacts}
         if status == 200:
             # Only presence/counts are stored. Late rendering can reveal an
             # interstitial after the response's initial DOM was inspected.
@@ -640,9 +945,17 @@ def _collect_pages(page, marketplace, kind, value, postal_code, max_pages=3):
             except BrowserError:
                 pass
         evidence["reason_code"] = failure.code
+        record["error"] = {"code": failure.code, "message": failure.public_message, "stage": stage}
+        _record_check(record, "collection", "采集结果", "failed", failure.public_message)
+        if not capture_attempted:
+            _capture_page(record, page, marketplace, kind, artifacts, markup, fragments)
+        pages.append(record)
+        evidence["verification"] = coverage(pages, page_limit, "failed")
         if failure.retry_after_at is not None:
             evidence["retry_after_at"] = failure.retry_after_at.isoformat()
         raise CollectionError(f"{prefix}：{failure}", failure.code, failure.retryable, evidence, status,
                               failure.retry_after_at) from exc
+    end_reason = "end_of_results" if more is False else "depth_limit"
     return {"data": {"results": results, "pages": len(pages), "requested_pages": page_limit,
-                     "end_reason": "end_of_results" if more is False else "depth_limit"}, "evidence": {"pages": pages}}
+                     "end_reason": end_reason}, "evidence": {"pages": pages,
+                     "verification": coverage(pages, page_limit, end_reason), "_artifacts": artifacts}}

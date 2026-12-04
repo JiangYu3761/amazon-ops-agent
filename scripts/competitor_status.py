@@ -12,7 +12,35 @@ from psycopg.rows import dict_row
 
 
 def fingerprint(items):
-    return hashlib.sha256(json.dumps(items, ensure_ascii=False, default=str).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(items, ensure_ascii=False, default=str, sort_keys=True).encode()).hexdigest()
+
+
+def verification_passed(verification, depth):
+    """Describe saved evidence quality without changing collection or worker health states."""
+    if not isinstance(verification, dict) or verification.get('status') != 'passed':
+        return False
+    requested = verification.get('requested_pages')
+    if type(requested) is not int or requested != depth or requested < 1:
+        return False
+
+    def pages(name):
+        values = verification.get(name)
+        if (not isinstance(values, list) or any(type(n) is not int or not 1 <= n <= requested for n in values)
+                or len(values) != len(set(values))):
+            return None
+        return set(values)
+
+    passed, captured = pages('passed_pages'), pages('captured_pages')
+    if not passed or captured != passed or pages('failed_pages') != set() or pages('missing_pages') != set():
+        return False
+    remaining = set(range(1, requested + 1)) - passed
+    end_reason = verification.get('end_reason')
+    if end_reason == 'depth_limit':
+        return not remaining and ('not_applicable_pages' not in verification or pages('not_applicable_pages') == set())
+    if end_reason != 'end_of_results' or passed != set(range(1, max(passed) + 1)):
+        return False
+    # Earlier summaries did not include the explicit, confirmed-out-of-range list.
+    return 'not_applicable_pages' not in verification or pages('not_applicable_pages') == remaining
 
 
 def recent_slots(conn, subscription_id, target_id, limit):
@@ -28,7 +56,8 @@ def recent_slots(conn, subscription_id, target_id, limit):
                CASE WHEN r.status='success' THEN r.data->>'pages' ELSE r.evidence->>'completed_pages' END AS pages,
                COALESCE(jsonb_array_length(CASE WHEN r.status='success' THEN r.data->'results'
                                                 ELSE r.evidence->'results' END),0) AS cards,
-               r.data->>'end_reason' AS end_reason,r.evidence->>'failed_page' AS failed_page
+               r.data->>'end_reason' AS end_reason,r.evidence->>'failed_page' AS failed_page,
+               r.evidence->'verification' AS verification
         FROM competitor_runs r JOIN recent USING(scheduled_at)
         JOIN competitor_subscription_runs sr ON sr.run_id=r.id
         WHERE r.target_id=%(target)s AND sr.subscription_id=%(subscription)s
@@ -36,6 +65,8 @@ def recent_slots(conn, subscription_id, target_id, limit):
     """, {'subscription': subscription_id, 'target': target_id, 'limit': limit}).fetchall()
     slots = []
     for attempt in attempts:
+        if not isinstance(attempt.get('verification'), dict):
+            attempt['verification'] = None
         scheduled = attempt.pop('scheduled_at')
         if not slots or slots[-1]['scheduled_at'] != scheduled:
             slots.append({'scheduled_at': scheduled, 'attempts': []})
@@ -89,6 +120,7 @@ def read_report(conn, product_id, marketplace, postal_code, depth, keywords, slo
             'keyword': keyword, 'state': state, 'latest_status': latest.get('status'),
             'latest_pages': latest.get('pages'), 'latest_cards': latest.get('cards'),
             'latest_error': last_attempt.get('error'), 'end_reason': last_attempt.get('end_reason'),
+            'latest_verification': last_attempt.get('verification'),
             'last_success_at': row['last_success_at'] if row else None,
             'next_attempt_at': (row['retry_at'] or row['next_due_at']) if row and row['enabled'] else None,
             'retry_pending': bool(row and row['enabled'] and row['retry_at']),
@@ -107,10 +139,13 @@ def read_report(conn, product_id, marketplace, postal_code, depth, keywords, slo
     ordered = sorted(targets, key=lambda t: t['keyword'])
     return {
         'version': 1, 'overall': overall, 'checked_at': meta['checked_at'], 'product_id': product_id,
+        'evidence_verified': bool(targets) and all(
+            t['latest_status'] == 'success' and verification_passed(t['latest_verification'], depth)
+            for t in targets),
         'marketplace': marketplace, 'postal_code': postal_code, 'max_pages': depth, 'slot_limit': slot_limit,
         'worker': {'online': meta['online'], 'last_heartbeat': meta['last_heartbeat']}, 'targets': targets,
         'state_key': fingerprint([scope, meta['online'], [
-            (t['keyword'], t['state'], t['latest_error'], t['end_reason'], t['latest_pages'])
+            (t['keyword'], t['state'], t['latest_error'], t['end_reason'], t['latest_pages'], t['latest_verification'])
             for t in ordered]]),
         'observations_key': fingerprint([scope, [(t['keyword'], t['slots'][0]['last_attempt_id'] if t['slots'] else None)
                                                for t in ordered]]),
@@ -138,7 +173,8 @@ def main():
                                  options.max_pages, keywords, options.slots)
     except (psycopg.Error, KeyError, ValueError) as exc:
         # Do not print DSNs or client credential details to persistent reports.
-        print(json.dumps({'version': 1, 'overall': 'unavailable', 'error': type(exc).__name__}))
+        print(json.dumps({'version': 1, 'overall': 'unavailable', 'evidence_verified': False,
+                          'error': type(exc).__name__}))
         return 2
     print(json.dumps(report, ensure_ascii=False, default=str))
     return 0

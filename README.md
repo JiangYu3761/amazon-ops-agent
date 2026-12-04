@@ -21,7 +21,7 @@
 - 任务自建、责任分配、依赖、文字/链接证据与审批；更改交付要求后旧审批失效。
 - 活动月历与任务截止日、成员工作负载、待审批队列。
 - 销售/广告/库存/成本CSV：下载模板、先校验、预览有效行和错误行、再提交导入。
-- 竞品监控支持五站点的搜索词、ASIN 与商品链接。每四小时按固定邮编采集，老板可回看变化、分派复核和创建任务。支持在运营电脑上用可见浏览器采集并写回工作台。[竞品监控说明](docs/competitor-monitor.md) · [本地浏览器配置与两页试采](docs/competitor-local-browser.md)
+- 竞品监控支持五站点的搜索词、ASIN 与商品链接。每四小时按固定邮编采集，可回看变化、分派复核和创建任务。新增美国站三词前 17 页预设、逐页检查、当次完整截图与页面摘录、包含失败和未采页的 CSV 导出。服务器和运营电脑的可见浏览器共用原数据库保存证据。[运营上手说明](docs/amazon-search-monitor-quickstart.md) · [竞品监控说明](docs/competitor-monitor.md) · [本地浏览器配置与两页试采](docs/competitor-local-browser.md)
 - 常驻Agent入口；默认型号+页面+筛选范围；示例使用规则摘要，服务端可配置外部模型。
 - 「备货与库存」支持分批发货计划：按 SKU 的逐日预计销量、已排货与分次上架计算每批建议新增件数，显示首批可售前和下批延迟上架的缺口。[批次测算口径](docs/data-automation.md#分批备货)
 - 登录后，经营指标由后端统一计算，支持日期范围、公式与输入查看；管理员可在系统设置配置数据源及补货／广告目标参数。SP 广告花费率与全渠道 TACOS、贡献估算与净利润分开说明。
@@ -107,6 +107,7 @@ LLM_MODEL=
 ```bash
 PYTHONPATH=backend python -m unittest discover -s backend/tests -v
 node frontend/tests/operating-rules.cjs
+node frontend/tests/competitor-evidence.cjs
 python -m py_compile backend/app/*.py
 node --check frontend/app.js
 node --check frontend/sales-monitor.js

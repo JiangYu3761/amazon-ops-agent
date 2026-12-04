@@ -1,0 +1,123 @@
+name: Competitor monitor verification
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'backend/app/competitor_*.py'
+      - 'backend/app/db.py'
+      - 'backend/app/main.py'
+      - 'backend/app/workflow_auth.py'
+      - 'backend/requirements.txt'
+      - 'backend/tests/test_competitor*.py'
+      - 'db/**'
+      - 'frontend/competitors.*'
+      - 'frontend/tests/competitor-evidence.cjs'
+      - 'frontend/tests/operating-rules.cjs'
+      - 'scripts/competitor_*.py'
+      - 'scripts/test_process.sh'
+      - '.github/workflows/competitor-monitor.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'backend/app/competitor_*.py'
+      - 'backend/app/db.py'
+      - 'backend/app/main.py'
+      - 'backend/app/workflow_auth.py'
+      - 'backend/requirements.txt'
+      - 'backend/tests/test_competitor*.py'
+      - 'db/**'
+      - 'frontend/competitors.*'
+      - 'frontend/tests/competitor-evidence.cjs'
+      - 'frontend/tests/operating-rules.cjs'
+      - 'scripts/competitor_*.py'
+      - 'scripts/test_process.sh'
+      - '.github/workflows/competitor-monitor.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: homa_workflow_test_evidence
+          POSTGRES_USER: monitor_ci
+          # Disposable service credentials; no production secrets or database.
+          POSTGRES_PASSWORD: ci_only_disposable
+        ports:
+          - '5432:5432'
+        options: >-
+          --health-cmd "pg_isready -U monitor_ci -d homa_workflow_test_evidence"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://monitor_ci:ci_only_disposable@127.0.0.1:5432/homa_workflow_test_evidence
+      PYTHONPATH: backend
+      WORKFLOW_INTEGRATION: '1'
+      COMPETITOR_BROWSER_INTEGRATION: '1'
+      COMPETITOR_WORKER_ENABLED: 'false'
+      COMPETITOR_SYSTEM_TLS: 'false'
+      SYNC_WORKER_ENABLED: 'false'
+      WORKFLOW_SETUP_TOKEN: ci-only-disposable-workflow-setup
+      WORKFLOW_COOKIE_SECURE: 'false'
+      WORKFLOW_UPLOAD_DIR: ${{ runner.temp }}/homa-monitor-uploads
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Install application and browser dependencies
+        run: |
+          python -m pip install -r backend/requirements.txt
+          python -m playwright install --with-deps chromium
+      - name: Migrate the disposable PostgreSQL database
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          import psycopg
+
+          database_url = os.environ['DATABASE_URL']
+          target = urlsplit(database_url)
+          if (not target.path.startswith('/homa_workflow_test_')
+                  or target.path != '/homa_workflow_test_evidence'
+                  or target.hostname not in {'localhost', '127.0.0.1'}
+                  or target.port != 5432 or target.query or target.fragment):
+              raise SystemExit('Refusing to migrate anything except the local disposable test database')
+          with psycopg.connect(database_url) as connection:
+              actual = connection.execute('SELECT current_database()').fetchone()[0]
+              if actual != 'homa_workflow_test_evidence':
+                  raise SystemExit('Unexpected database identity')
+              for migration in sorted(Path('db').glob('*.sql')):
+                  connection.execute(migration.read_text(encoding='utf-8'))
+                  print('Applied', migration.name)
+          PY
+      - name: Run backend regression and controlled Chromium checks
+        # Browser fixtures intercept page requests; this job never samples live Amazon pages.
+        run: python -m unittest discover -s backend/tests -v
+      - name: Run frontend regression checks
+        run: |
+          node frontend/tests/operating-rules.cjs
+          node frontend/tests/competitor-evidence.cjs
+      - name: Check Python and JavaScript syntax
+        run: |
+          python -m py_compile backend/app/*.py scripts/competitor_*.py
+          node --check frontend/competitors.js
+          node --check frontend/app.js
+          node --check frontend/sales-monitor.js
+          node --check frontend/process.js
+          node --check frontend/approvals.js

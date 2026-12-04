@@ -1,5 +1,8 @@
 """Workstation entry points with a temporary user directory and simulated browser/DB."""
 from contextlib import nullcontext, redirect_stdout, redirect_stderr
+from copy import deepcopy
+import gzip
+import hashlib
 import importlib.util
 import io
 import json
@@ -41,6 +44,12 @@ class LocalBrowserCliTests(unittest.TestCase):
         config = dict(market=market, profile_dir=str(self.directory / 'profiles'), browser_path=None)
         self.cli.write_json(self.cli.settings_path(market), config)
         return config
+
+    def artifact(self, page=1, kind='screenshot'):
+        content = b'\xff\xd8fixture screenshot\xff\xd9' if kind == 'screenshot' else gzip.compress(b'<p>public result</p>')
+        return dict(page=page, kind=kind,
+                    mime_type='image/jpeg' if kind == 'screenshot' else 'application/gzip',
+                    sha256=hashlib.sha256(content).hexdigest(), content=content)
 
     def test_setup_and_independent_location_check_without_database(self):
         from app.competitor_collector import CollectionError
@@ -110,6 +119,77 @@ class LocalBrowserCliTests(unittest.TestCase):
         with self.assertRaises(self.cli.CommandError):
             self.cli.checked_profile(SCRIPT.parent)
 
+    def test_sample_exports_same_visit_attachments_for_success_and_failure(self):
+        from app.competitor_collector import CollectionError
+
+        self.saved()
+        for failed in (False, True):
+            with self.subTest(failed=failed):
+                artifacts = [self.artifact(), self.artifact(kind='html')]
+                evidence = dict(pages=[{'page': 1}], completed_pages=1, _artifacts=artifacts)
+                result = dict(data=dict(results=[], pages=1), evidence=evidence)
+                with patch('app.competitor_local_browser.collect_local') as collector:
+                    if failed:
+                        collector.side_effect = CollectionError('第 2 页被拒绝', 'challenge', partial_evidence=evidence)
+                    else:
+                        collector.return_value = result
+                    old_files = set(self.directory.rglob('samples/*.json'))
+                    code, _, err = self.call_cli('sample', '--market', 'US', '--keyword', 'indoor camera')
+                self.assertEqual(code, int(failed), err)
+                path, = set(self.directory.rglob('samples/*.json')) - old_files
+                manifest = json.loads(path.read_text('utf-8'))
+                self.assertNotIn('_artifacts', manifest['evidence'])
+                for metadata, artifact in zip(manifest['evidence']['local_artifacts'], artifacts):
+                    attachment = path.parent / metadata['file']
+                    self.assertEqual(attachment.parent, path.with_suffix('.assets'))
+                    self.assertEqual(attachment.read_bytes(), artifact['content'])
+                    self.assertEqual(metadata['sha256'], hashlib.sha256(attachment.read_bytes()).hexdigest())
+                    self.assertEqual(metadata['size_bytes'], attachment.stat().st_size)
+                    self.assertNotIn('content', metadata)
+                self.assertEqual(evidence['_artifacts'], artifacts)
+
+    def test_invalid_attachments_leave_no_manifest_or_directory(self):
+        original = self.artifact()
+        variants = [dict(original, sha256='0' * 64), dict(original, page=18),
+                    dict(original, kind='../escape'), dict(original, mime_type='text/html'),
+                    dict(original, content=b''), dict(original, content=b'x' * (5 * 1024 * 1024 + 1))]
+        cases = [[item] for item in variants] + [[original, deepcopy(original)]]
+        for i, artifacts in enumerate(cases):
+            with self.subTest(i=i):
+                path = self.directory / 'samples' / f'bad-{i}.json'
+                with self.assertRaises(self.cli.CommandError):
+                    self.cli.write_sample(path, {'evidence': {'_artifacts': artifacts}})
+                self.assertFalse(path.exists())
+                self.assertFalse(path.with_suffix('.assets').exists())
+        with self.assertRaises(self.cli.CommandError):
+            self.cli.write_sample(self.directory / 'out-of-scope.json',
+                                  {'requested_pages': 2, 'evidence': {'_artifacts': [self.artifact(page=3)]}})
+
+    def test_existing_manifest_or_attachment_directory_is_never_overwritten(self):
+        path = self.directory / 'samples' / 'fixed.json'
+        proof = {'evidence': {'_artifacts': [self.artifact()]}}
+        self.cli.write_sample(path, proof)
+        original = path.read_bytes()
+        attachment = path.with_suffix('.assets') / 'page-01.jpg'
+        saved_bytes = attachment.read_bytes()
+        with self.assertRaises(self.cli.CommandError):
+            self.cli.write_sample(path, proof)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(attachment.read_bytes(), saved_bytes)
+        path.unlink()
+        with self.assertRaises(self.cli.CommandError):
+            self.cli.write_sample(path, proof)
+        self.assertFalse(path.exists())
+        self.assertEqual(attachment.read_bytes(), saved_bytes)
+
+    def test_failed_manifest_publication_removes_only_new_attachments(self):
+        path = self.directory / 'samples' / 'interrupted.json'
+        with patch.object(self.cli.os, 'link', side_effect=OSError('fixture disk failure')):
+            with self.assertRaises(OSError):
+                self.cli.write_sample(path, {'evidence': {'_artifacts': [self.artifact()]}})
+        self.assertFalse(path.exists())
+        self.assertEqual(list(path.parent.iterdir()), [])
+
     def test_run_guards_missing_database_and_closes_pool_after_worker_stops(self):
         db = ModuleType('app.db')
         db.pool = Mock()
@@ -128,6 +208,7 @@ class LocalBrowserCliTests(unittest.TestCase):
             with patch.object(self.cli.threading, 'Event', return_value=stopping):
                 self.assertEqual(self.call_cli('run', '--market', 'JP')[0], 0)
             db.pool.wait.assert_called_once()
+            self.assertTrue(any('competitor_artifacts' in call.args[0] for call in conn.execute.call_args_list))
             self.assertEqual(worker_type.call_args.kwargs['source'], 'local_browser')
             self.assertEqual(worker_type.call_args.kwargs['marketplaces'], ('JP',))
             worker_type.return_value.start.assert_called_once()
@@ -138,3 +219,25 @@ class LocalBrowserCliTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertNotIn('sample-secret', err)
             self.assertEqual(db.pool.close.call_count, 2)
+
+    def test_run_refuses_to_start_before_artifact_migration(self):
+        db = ModuleType('app.db')
+        db.pool = Mock()
+        conn = Mock()
+
+        def preflight(sql):
+            if 'competitor_artifacts' in sql:
+                raise RuntimeError('missing table')
+
+        conn.execute.side_effect = preflight
+        db.connection = Mock(return_value=nullcontext(conn))
+        self.saved()
+        with patch.dict(os.environ, DATABASE_URL='postgresql://invalid.example.invalid/fixture'), \
+                patch.dict(sys.modules, {'app.db': db}), \
+                patch('app.competitor_worker.CompetitorWorker') as worker_type:
+            code, _, err = self.call_cli('run', '--market', 'US')
+        self.assertEqual(code, 1)
+        self.assertIn('数据库迁移', err)
+        self.assertNotIn('missing table', err)
+        worker_type.assert_not_called()
+        db.pool.close.assert_called_once()

@@ -1,16 +1,18 @@
 """Authenticated product subscriptions, observation history and change reviews."""
 import re
+from hashlib import sha256
 from datetime import date
 from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .competitor_regions import MARKETS
+from .competitor_exports import observation_csv, with_artifact_links
 from .db import connection
 from .workflow_auth import require_user
 from .workspace import TaskBody, insert_task
@@ -185,7 +187,7 @@ def dashboard_data(conn, product_id, days=7, target_id=None, offset=0, review_st
           'task_id',c.task_id,'task_status',task.status) AS review''' + change_from +
         'ORDER BY r.observed_at DESC,c.id' + paging, filters).fetchall()
     runs = conn.execute('''SELECT r.id,s.id AS target_id,t.kind,t.value,t.marketplace,t.postal_code,t.max_pages,s.label,
-        r.status,r.error,r.observed_at,r.scheduled_at,r.data->'pages' AS pages,
+        r.status,r.error,r.observed_at,r.scheduled_at,r.data->'pages' AS pages,r.evidence->'verification' AS verification,
         CASE WHEN r.evidence->>'collection_source' IN ('server','local_browser')
              THEN r.evidence->>'collection_source' END AS collection_source''' + run_from + 'ORDER BY r.observed_at DESC,r.id' + paging, filters).fetchall()
     worker = conn.execute("""WITH heartbeats AS (
@@ -270,7 +272,40 @@ def evidence(product_id: UUID, run_id: UUID, actor=Depends(require_user)):
             WHERE r.id=%s AND s.product_id=%s''', (run_id, product_id)).fetchone()
     if not result:
         raise HTTPException(404, '当前产品没有这次采集记录')
-    return result
+    return with_artifact_links(result, product_id)
+
+
+@router.get('/products/{product_id}/runs/{run_id}/pages/{page_number}/{kind}')
+def page_artifact(product_id: UUID, run_id: UUID, kind: Literal['screenshot', 'html'],
+                  page_number: int = Path(ge=1, le=17), actor=Depends(require_user)):
+    with connection() as conn:
+        artifact = conn.execute('''SELECT a.content,a.mime_type,a.sha256,a.size_bytes
+            FROM competitor_artifacts a
+            JOIN competitor_subscription_runs sr ON sr.run_id=a.run_id
+            JOIN competitor_subscriptions s ON s.id=sr.subscription_id
+            WHERE a.run_id=%s AND a.page=%s AND a.kind=%s AND s.product_id=%s''',
+            (run_id, page_number, kind, product_id)).fetchone()
+    if not artifact:
+        raise HTTPException(404, '当前产品没有这份当次页面证据')
+    content = bytes(artifact['content'])
+    if len(content) != artifact['size_bytes'] or sha256(content).hexdigest() != artifact['sha256']:
+        raise HTTPException(409, '页面证据完整性检查失败，请联系管理员')
+    extension = 'jpg' if kind == 'screenshot' else 'html.gz'
+    disposition = 'inline' if kind == 'screenshot' else 'attachment'
+    return Response(content, media_type=artifact['mime_type'], headers={
+        'Content-Disposition': f'{disposition}; filename="{run_id}-page-{page_number}.{extension}"',
+        'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "sandbox; default-src 'none'; img-src 'self'",
+        'X-Frame-Options': 'SAMEORIGIN', 'ETag': '"' + artifact['sha256'] + '"',
+    })
+
+
+@router.get('/products/{product_id}/runs/{run_id}/export.csv')
+def export_observation(product_id: UUID, run_id: UUID, request: Request, actor=Depends(require_user)):
+    run = evidence(product_id, run_id, actor=actor)
+    return Response(observation_csv(run, base_url=str(request.base_url)), media_type='text/csv; charset=utf-8',
+                    headers={'Content-Disposition': f'attachment; filename="amazon-observation-{run_id}.csv"',
+                             'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
 
 
 @router.get('/products/{product_id}/changes/{change_id}/history')

@@ -101,10 +101,17 @@ class CollectorTests(unittest.TestCase):
     def test_configured_depth_and_partial_evidence(self):
         def opened(page, url, host):
             page.url = url
+            return 200
         for depth, fail_at in ((3, None), (17, None), (17, 17)):
             with self.subTest(depth=depth, fail_at=fail_at):
                 page = Mock()
                 page.locator.return_value.inner_text.return_value = "New York 10001"
+                page.screenshot.return_value = b'\xff\xd8test-jpeg\xff\xd9'
+                page.evaluate.side_effect = lambda script: {
+                    "keyword": "bowl", "location_label": "New York 10001",
+                    "selected_page": parse_qs(urlsplit(page.url).query)['page'][0],
+                    "result_summary": None, "corrections": [],
+                }
                 def content():
                     n = int(parse_qs(urlsplit(page.url).query)['page'][0])
                     if n == fail_at:
@@ -121,6 +128,8 @@ class CollectorTests(unittest.TestCase):
                         self.assertEqual((ev['completed_pages'], ev['failed_page'], ev['requested_pages']), (16, 17, 17))
                         self.assertEqual(len(ev['results']), 32)
                         self.assertIn('card_html', ev['pages'][15]['items'][0])
+                        self.assertEqual(ev['pages'][16]['status'], 'failed')
+                        self.assertEqual(ev['verification']['failed_pages'], [17])
                     else:
                         run = _collect_pages(page, "US", "keyword", "bowl", "10001", depth)
                         self.assertEqual((run['data']['pages'], run['data']['end_reason']), (depth, 'depth_limit'))
@@ -215,7 +224,13 @@ class CollectorTests(unittest.TestCase):
             page = Mock()
             page.locator.return_value.inner_text.side_effect = labels
             page.content.return_value = f'<span id="productTitle">Bowl</span><input id="ASIN" value="{FIRST}">'
-            with patch("app.competitor_collector._open", return_value=200) as opened, patch("app.competitor_collector._apply_postal") as postal:
+            page.screenshot.return_value = b'\xff\xd8test-jpeg\xff\xd9'
+            page.evaluate.return_value = {"keyword": None, "location_label": "New York 10001",
+                                          "selected_page": None, "result_summary": None, "corrections": []}
+            def open_target(_, target, host):
+                page.url = target
+                return 200
+            with patch("app.competitor_collector._open", side_effect=open_target) as opened, patch("app.competitor_collector._apply_postal") as postal:
                 observed = _collect_pages(page, "US", "asin", FIRST, "10001")
             self.assertEqual(observed["evidence"]["pages"][0]["http_status"], 200)
             self.assertEqual([call.args[1] for call in opened.call_args_list], [url] * expected_calls)

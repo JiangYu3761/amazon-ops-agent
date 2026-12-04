@@ -69,7 +69,7 @@ window.competitorsUI = (() => {
     align();
     const settings=btn('本地浏览器设置','browser-setup');
     if(!product(productId) || (mode!=='demo' && !state.data)) return settings;
-    return settings+btn(icon('plus')+'添加监控对象','add','',true);
+    return `<div class="cm-actions">${settings}${btn('美国站搜索预设','preset')}${btn(icon('plus')+'添加监控对象','add','',true)}</div>`;
   }
   function workerStatus(worker) {
     if(mode==='demo') return '本机清单草稿';
@@ -227,7 +227,7 @@ window.competitorsUI = (() => {
   function runList(data) {
     const targets=new Map(data.targets.map(t=>[t.id,t]));
     const rows=visible(data.runs.map(r=>({...targets.get(r.target_id),...r})));
-    return trendPanel(data)+`<section class="panel"><div class="panel-head"><h2>采集记录</h2><span class="label">${Number(data.total_runs)} 轮</span></div>${rows.length?`<div class="table-wrap"><table class="task-table"><thead><tr><th>采集时间</th><th>对象 / 配送地</th><th>结果</th><th>采集说明</th><th>页面证据</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${date(r.observed_at)}</td><td>${e(r.value)}<small class="cm-meta">${e(scopeText(r))}</small><small class="cm-meta">${e(sourceName(r))}</small></td><td>${pill(statuses[r.status]||r.status,['success','succeeded'].includes(r.status))}</td><td>${e(r.error||(r.kind==='keyword'&&r.pages!=null?'实际采集 '+r.pages+' 页':'—'))}</td><td>${btn('查看记录','run',`data-id="${e(r.id)}"`)}</td></tr>`).join('')}</tbody></table></div>`:empty(query?'本页没有匹配的记录':'此范围尚无采集记录','可调整周期或监控对象。')}${pager(data.total_runs)}</section>`;
+    return trendPanel(data)+`<section class="panel"><div class="panel-head"><h2>采集记录</h2><span class="label">${Number(data.total_runs)} 轮</span></div>${rows.length?`<div class="table-wrap"><table class="task-table"><thead><tr><th>采集时间</th><th>对象 / 配送地</th><th>采集 / 检查结果</th><th>覆盖与失败说明</th><th>页面证据</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${date(r.observed_at)}</td><td>${e(r.value)}<small class="cm-meta">${e(scopeText(r))}</small><small class="cm-meta">${e(sourceName(r))}</small></td><td>${pill(statuses[r.status]||r.status,['success','succeeded'].includes(r.status))}<small class="cm-meta">${e(verificationLabel(r))}</small></td><td>${e(r.error||'')}${verificationSummary(r)}</td><td>${btn('逐页查看','run',`data-id="${e(r.id)}"`)}</td></tr>`).join('')}</tbody></table></div>`:empty(query?'本页没有匹配的记录':'此范围尚无采集记录','可调整周期或监控对象。')}${pager(data.total_runs)}</section>`;
   }
   function readable(value) {
     if(value===null || value===undefined) return '未取得';
@@ -276,12 +276,15 @@ window.competitorsUI = (() => {
     }
     persist();
   }
-  async function add() {
+  async function add(preset=false) {
     const pid=productId;
     const markets=mode==='server'?(state.markets ||= (await api('/api/competitors/markets')).markets):Object.entries(previewLocations).map(([marketplace,[city,postal_code]])=>({marketplace,city,postal_code}));
     if(view!=='ranking'||productId!==pid) return;
-    const marketOptions=markets.map(m=>`<option value="${e(m.marketplace)}" ${current().marketplace===m.marketplace?'selected':''}>${e([marketNames[m.marketplace]||m.marketplace,m.city,m.postal_code].filter(Boolean).join(' · '))}</option>`).join('');
-    openForm('添加监控对象',`<div class="form-row"><label class="field">站点与固定配送地<select name="marketplace">${marketOptions}</select></label><label class="field">ASIN 标签<select name="label"><option value="competitor">重点竞品</option><option value="own">自家商品</option><option value="watch">关注</option></select></label></div><label class="field">关键词搜索范围<select name="max_pages"><option value="17" selected>前 17 页</option><option value="3">前 3 页</option></select><small>相同关键词可分别保存两种范围，搜索结果提前结束时记录实际页数。</small></label><label class="field">搜索词，每行一个<textarea name="keywords" rows="3" placeholder="indoor security camera"></textarea></label><label class="field">ASIN 或商品链接，每行一个<textarea name="asins" rows="3" placeholder="B0…"></textarea></label><small>${mode==='demo'?'草稿保存在当前浏览器。':'监控首次成功后建立基线，此后每 4 小时采集一次。'}</small>`,mode==='demo'?'保存草稿':'保存监控');
+    const chosenMarket=preset?'US':current().marketplace;
+    const marketOptions=markets.map(m=>`<option value="${e(m.marketplace)}" ${chosenMarket===m.marketplace?'selected':''}>${e([marketNames[m.marketplace]||m.marketplace,m.city,m.postal_code].filter(Boolean).join(' · '))}</option>`).join('');
+    const keywords=preset?'bluetooth speaker\nindoor camera\ndoorbell camera':'';
+    const introduction=preset?'<p class="cm-preset-note">已预填美国站（纽约 10001）的 3 个搜索词，各看前 17 页，共 51 个目标页面。可在下方调整；点击保存后加入当前型号的监控清单。</p>':'';
+    openForm(preset?'美国站搜索监控预设':'添加监控对象',`${introduction}<div class="form-row"><label class="field">站点与固定配送地<select name="marketplace">${marketOptions}</select></label><label class="field">ASIN 标签<select name="label"><option value="competitor">重点竞品</option><option value="own">自家商品</option><option value="watch" ${preset?'selected':''}>关注</option></select></label></div><label class="field">关键词搜索范围<select name="max_pages"><option value="17" selected>前 17 页</option><option value="3">前 3 页</option></select><small>相同关键词可分别保存两种范围，搜索结果提前结束时记录实际页数。</small></label><label class="field">搜索词，每行一个<textarea name="keywords" rows="3" placeholder="indoor security camera">${e(keywords)}</textarea></label><label class="field">ASIN 或商品链接，每行一个<textarea name="asins" rows="3" placeholder="B0…"></textarea></label><small>${mode==='demo'?'草稿保存在当前浏览器，静态预览不会执行采集。':'监控首次成功后建立基线，此后每 4 小时采集一次。'}</small>`,mode==='demo'?'保存草稿':'保存监控');
     submit(async form=>{
       const body={marketplace:form.marketplace.value,max_pages:Number(form.max_pages.value),label:form.label.value,keywords:lines(form.keywords.value).map(k=>k.replace(/\s+/g,' ').toLowerCase()),asins:lines(form.asins.value)};
       if(!body.keywords.length && !body.asins.length) throw new Error('请至少输入一个搜索词或 ASIN。');
@@ -340,12 +343,79 @@ window.competitorsUI = (() => {
   }
   const marketUrl=(input,market)=>safeUrl(input,host=>[hostByMarket[market],'www.'+hostByMarket[market]].includes(host));
   const link=(href,text)=>href?`<a href="${e(href)}" target="_blank" rel="noopener noreferrer">${e(text)}</a>`:'';
-  function sourceLinks(run) {
-    const pages=run.evidence?.pages || [];
-    if(!hostByMarket[run.marketplace] || !Array.isArray(pages)) return '';
-    return pages.map((p,i)=>link(marketUrl(p.url,run.marketplace),pages.length===1?'打开来源页':`打开来源页 · 第 ${i+1} 页`)).join(' ');
+  const evidencePages=run=>Array.isArray(run.evidence?.pages)?run.evidence.pages.filter(p=>p && typeof p==='object'):[];
+  function savedPageUrl(input,run,page,artifact) {
+    if(!Number.isInteger(page) || page<1 || !['screenshot','html'].includes(artifact)) return null;
+    const expected=endpoint(productId,`runs/${encodeURIComponent(run.id)}/pages/${page}/${artifact}`);
+    return input===expected?expected:null;
   }
-  const resultColumns={page:'页码',position:'页内位置',asin:'ASIN',title:'标题',organic_rank:'自然位',sponsored_rank:'广告位',price:'售价',currency:'币种',display_price:'售价原文',list_price_text:'划线价',coupon:'优惠券',rating:'评分',rating_text:'评分原文',review_count:'评价数',review_count_text:'评价数原文',badges:'徽标',delivery:'配送',prime:'Prime 标记',bought_past_month:'月购量原文',url:'商品链接',image:'主图链接'};
+  function verificationOf(run) {
+    const raw=run.verification??run.evidence?.verification;
+    if(!raw || !['passed','failed'].includes(raw.status)) return null;
+    const requested=raw.requested_pages;
+    if(!Number.isInteger(requested) || requested<1 || requested>100) return null;
+    const numbers=values=>Array.isArray(values)?[...new Set(values.filter(n=>Number.isInteger(n) && n>0 && n<=requested))].sort((a,b)=>a-b):[];
+    const captured=numbers(raw.captured_pages),passed=numbers(raw.passed_pages),failed=numbers(raw.failed_pages);
+    let missing=numbers(raw.missing_pages);
+    let notApplicable=[];
+    if(raw.status==='passed' && raw.end_reason==='end_of_results' && passed.length) {
+      const last=Math.max(...passed);
+      notApplicable=numbers(raw.not_applicable_pages);
+      if(!notApplicable.length) notApplicable=Array.from({length:requested-last},(_,i)=>last+i+1);
+    }
+    const planned=Array.from({length:requested},(_,i)=>i+1);
+    missing=numbers([...missing,...planned.filter(n=>!captured.includes(n) && !failed.includes(n) && !notApplicable.includes(n))]);
+    const unknown=planned.filter(n=>!passed.includes(n) && !failed.includes(n) && !missing.includes(n) && !notApplicable.includes(n));
+    const complete=['success','succeeded'].includes(run.status) && raw.status==='passed' && !failed.length && !missing.length &&
+      passed.length===requested-notApplicable.length && passed.every(n=>captured.includes(n));
+    return {requested,captured,passed,failed,missing,unknown,notApplicable,complete,endReason:raw.end_reason};
+  }
+  const pageList=numbers=>numbers.length?'第 '+numbers.join('、')+' 页':'无';
+  function verificationLabel(run) {
+    const check=verificationOf(run);
+    return !check?'尚无逐页验证':check.complete?'自动检查通过':'本轮检查未完成';
+  }
+  function verificationSummary(run) {
+    const check=verificationOf(run);
+    if(!check) return run.pages!=null?`<small class="cm-meta">实际采集 ${e(run.pages)} 页</small>`:'';
+    const gaps=[check.failed.length?'检查失败：'+pageList(check.failed):'',check.missing.length?'尚未采到：'+pageList(check.missing):'',check.unknown.length?'待核验：'+pageList(check.unknown):''].filter(Boolean);
+    return `<small class="cm-meta">计划 ${check.requested} 页 · 已存截图 ${check.captured.length} 页 · 检查通过 ${check.passed.length} 页</small>${gaps.length?`<small class="cm-meta cm-gap-text">${e(gaps.join('；'))}</small>`:''}${check.notApplicable.length?'<small class="cm-meta">已确认结果末页，后续 '+check.notApplicable.length+' 页不适用</small>':''}`;
+  }
+  function pageChecks(record) {
+    const checks=Array.isArray(record?.checks)?record.checks:[];
+    if(!checks.length) return '<small class="cm-meta">未保存检查明细</small>';
+    const labels={passed:'通过',failed:'未通过',unknown:'待确认'};
+    return `<details class="cm-page-checks"><summary>查看 ${checks.length} 项检查</summary><ul>${checks.map(check=>`<li><div><strong>${e(check.label||check.code||'页面检查')}</strong><span class="cm-check-state ${check.status==='passed'?'passed':check.status==='failed'?'failed':'unknown'}">${e(labels[check.status]||labels.unknown)}</span></div>${check.detail?`<p>${e(check.detail)}</p>`:''}</li>`).join('')}</ul></details>`;
+  }
+  function verificationHtml(run) {
+    const check=verificationOf(run),records=new Map(evidencePages(run).map((p,i)=>[Number.isInteger(p.page)?p.page:i+1,p]));
+    const numbers=check?Array.from({length:check.requested},(_,i)=>i+1).filter(n=>!check.notApplicable.includes(n)):[...records.keys()].sort((a,b)=>a-b);
+    const rows=numbers.map(number=>{
+      const record=records.get(number);
+      const screenshot=savedPageUrl(record?.screenshot_url,run,number,'screenshot');
+      const html=savedPageUrl(record?.html_url,run,number,'html');
+      const failed=check?.failed.includes(number) || record?.status==='failed' || (Array.isArray(record?.checks) && record.checks.some(c=>c.status==='failed'));
+      const missing=check?.missing.includes(number) || (!record && !!check);
+      const status=failed?'failed':missing?'missing':check?.passed.includes(number) && screenshot && html?'passed':'unknown';
+      const names={passed:'自动检查通过',failed:'检查未通过',missing:'尚未采到',unknown:'待验证'};
+      const counts=record?.item_count!=null?`${record.item_count} 个商品`:record?'商品数未记录':'—';
+      const split=record?.organic_count!=null || record?.sponsored_count!=null?`自然 ${record.organic_count??'未确认'} · 广告 ${record.sponsored_count??'未确认'}`:'';
+      const capturedAt=record?.captured_at??record?.screenshot?.captured_at;
+      const location=record?.location_label??record?.delivery_location;
+      const currentPage=record?.actual_page;
+      const explanation=(typeof record?.error==='string'?record.error:record?.error?.message||record?.error?.code) || (missing?'本轮没有这页的采集记录。':'');
+      const artifacts=`${screenshot?`<a class="btn" href="${e(screenshot)}" target="_blank" rel="noopener noreferrer">查看当次截图</a>`:'<span class="cm-meta">未保存当次截图</span>'}${html?`<a href="${e(html)}" download>下载页面摘录</a>`:''}`;
+      return `<tr data-cm-evidence-page="${number}" data-check-status="${status}"><th scope="row">第 ${number} 页${currentPage!=null?`<small class="cm-meta">页面显示：第 ${e(currentPage)} 页</small>`:''}</th><td><span class="cm-check-state ${status}">${names[status]}</span>${explanation?`<small class="cm-meta cm-gap-text">${e(explanation)}</small>`:''}${record?pageChecks(record):''}</td><td>${capturedAt?date(capturedAt):'未记录'}${location?`<small class="cm-meta">${e(location)}</small>`:''}${record?.actual_keyword?`<small class="cm-meta">搜索词：${e(record.actual_keyword)}</small>`:''}</td><td>${e(counts)}${split?`<small class="cm-meta">${e(split)}</small>`:''}</td><td><div class="cm-page-artifacts">${artifacts}</div></td></tr>`;
+    }).join('');
+    const metrics=check?`<div class="cm-coverage" aria-label="本次页面覆盖"><div><strong>${check.requested}</strong><span>计划页数</span></div><div><strong>${check.captured.length}</strong><span>已保存截图</span></div><div><strong>${check.passed.length}</strong><span>自动检查通过</span></div><div><strong>${check.failed.length+check.missing.length+check.unknown.length}</strong><span>需要处理</span></div></div>`:'<p class="cm-verification-note">此记录没有完整的逐页检查结果，不能计入已验证覆盖。下方仅展示实际保存的页面记录。</p>';
+    const gaps=check?[check.failed.length?`<p class="cm-gap-text"><strong>检查未通过：</strong>${e(pageList(check.failed))}。请查看对应页面的原因和证据。</p>`:'',check.missing.length?`<p class="cm-gap-text"><strong>尚未采到：</strong>${e(pageList(check.missing))}。这些页没有用上次数据补齐。</p>`:'',check.unknown.length?`<p class="cm-gap-text"><strong>待核验：</strong>${e(pageList(check.unknown))}。已存截图，检查结果尚不完整。</p>`:'',check.notApplicable.length?`<p class="cm-verification-note">已确认第 ${Math.max(...check.passed)} 页为结果末页，${e(pageList(check.notApplicable))}不适用，不算漏采。</p>`:''].join(''):'';
+    return `<section class="cm-verification"><div class="cm-verification-head"><h3>本次逐页检查</h3>${pill(verificationLabel(run),check?.complete)}</div>${metrics}${gaps}<p class="cm-verification-note">自动检查核对页面、配送地和保存证据。你可以打开当次截图抽查商品；重新打开亚马逊网页会看到当前结果。</p>${rows?`<p class="cm-mobile-hint">左右滑动表格，可查看当次截图和页面摘录。</p><div class="table-wrap"><table class="task-table cm-page-table"><thead><tr><th>目标页</th><th>检查结果</th><th>采集时间 / 页面信息</th><th>商品 / 广告</th><th>当次证据</th></tr></thead><tbody>${rows}</tbody></table></div>`:'<p class="cm-verification-note">这轮没有保存页面记录。</p>'}</section>`;
+  }
+  function sourceLinks(run) {
+    const pages=evidencePages(run);
+    if(!hostByMarket[run.marketplace]) return '';
+    return pages.map((p,i)=>link(marketUrl(p.actual_url||p.url||p.requested_url,run.marketplace),pages.length===1?'打开亚马逊当前网页':`打开当前网页 · 第 ${p.page??i+1} 页`)).join(' ');
+  }
   function resultRow(row,market) {
     const amount=row.display_price??[row.currency,row.price].filter(v=>v!=null).join(' ');
     const tags=[...(row.badges||[]),row.prime===true?'Prime':null,row.bought_past_month].filter(Boolean).join(' · ');
@@ -354,14 +424,6 @@ window.competitorsUI = (() => {
     const small=v=>v==null||v===''?'':`<small class="cm-meta">${e(v)}</small>`;
     return `<tr data-asin="${e(row.asin)}"><td>${e(row.page)} / ${e(row.position??'—')}</td><td>${name}${small(row.title)}${link(image,'查看主图')}</td><td>${e(row.organic_rank??'—')} / ${e(row.sponsored_rank??'—')}</td><td>${e(amount||'—')}${small(row.list_price_text?'划线价 '+row.list_price_text:null)}${small(row.coupon)}</td><td>${e(row.rating_text??row.rating??'—')}${small(row.review_count_text??(row.review_count==null?null:row.review_count+' 条评价'))}</td><td>${e(row.delivery||'—')}${small(tags)}</td></tr>`;
   }
-  function formatCsv(columns,rows) {
-    const cell=value=>{
-      let raw=Array.isArray(value)?value.join(' | '):String(value??'');
-      if(/^[\s]*[=+@-]/.test(raw) || /^[\t\r\n]/.test(raw)) raw="'"+raw;
-      return '"'+raw.replaceAll('"','""')+'"';
-    };
-    return '\ufeff'+[Object.values(columns),...rows.map(row=>Object.keys(columns).map(k=>row[k]))].map(row=>row.map(cell).join(',')).join('\r\n');
-  }
   function snapshotData(run) {
     if(run.status==='failed' && Array.isArray(run.evidence?.results)) {
       const ev=run.evidence;
@@ -369,15 +431,11 @@ window.competitorsUI = (() => {
     }
     return run.data || {};
   }
-  function downloadRun(run,format) {
-    const data=snapshotData(run);
-    const isCsv=format==='csv';
-    const columns={marketplace:'站点',postal_code:'配送邮编',keyword:'关键词',observed_at:'采集时间',status:'采集状态',requested_pages:'计划页数',actual_pages:'实采页数',...resultColumns};
-    const text=isCsv?formatCsv(columns,data.results.map(row=>({...row,marketplace:run.marketplace,postal_code:run.postal_code,keyword:run.value,observed_at:run.observed_at,status:run.status,requested_pages:data.requested_pages??run.max_pages??3,actual_pages:data.pages}))):JSON.stringify(run,null,2);
-    const file=new Blob([text],{type:isCsv?'text/csv;charset=utf-8':'application/json;charset=utf-8'});
+  function downloadRun(run) {
+    const file=new Blob([JSON.stringify(run,null,2)],{type:'application/json;charset=utf-8'});
     const url=URL.createObjectURL(file);
     const a=document.createElement('a');
-    a.href=url;a.download=`amazon-${run.marketplace}-${run.id}.${format}`;
+    a.href=url;a.download=`amazon-${run.marketplace}-${run.id}.json`;
     document.body.append(a);a.click();a.remove();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
@@ -389,10 +447,11 @@ window.competitorsUI = (() => {
     const data=snapshotData(run), search=Array.isArray(data.results);
     const facts=search?snapshotTable(data):`<dl class="cm-facts">${Object.entries(data).map(([k,v])=>`<div><dt>${e(fields[k]||k)}</dt><dd>${e(readable(v))}</dd></div>`).join('')}</dl>`;
     const coverage=search?`<p>计划前 ${e(data.requested_pages??run.max_pages??3)} 页 · 实采 ${e(data.pages)} 页 · ${data.results.length} 个结果${run.status==='failed'?' · 部分证据，采集中断':(data.end_reason==='end_of_results'?' · 已到结果末页':'')}</p>`:'';
-    return `<p>${date(run.observed_at)} · ${e(statuses[run.status]||run.status||'')} · ${e([run.value,marketText(run)].filter(Boolean).join(' · '))} · 采集来源 ${e(sourceName(run))}</p>${run.error?`<div class="alert">${e(run.error)}</div>`:''}${coverage}<div class="cm-exports"><button type="button" class="btn" data-export="json">下载快照 JSON</button>${search?'<button type="button" class="btn" data-export="csv">导出已采商品 CSV</button>':''}</div>${facts}<div class="cm-source-links">${sourceLinks(run)}</div>${run.evidence?`<details class="cm-evidence"><summary>页面取证片段</summary><div></div></details>`:''}`;
+    const csv=endpoint(productId,`runs/${encodeURIComponent(run.id)}/export.csv`);
+    return `<p>${date(run.observed_at)} · ${e(statuses[run.status]||run.status||'')} · ${e([run.value,marketText(run)].filter(Boolean).join(' · '))} · 采集来源 ${e(sourceName(run))}</p>${run.error?`<div class="alert">${e(run.error)}</div>`:''}${coverage}${verificationHtml(run)}<div class="cm-exports"><a class="btn" href="${e(csv)}" download>导出商品和页面检查 CSV</a><button type="button" class="btn" data-export="json">下载快照 JSON</button></div>${facts}<div class="cm-source-links">${sourceLinks(run)}</div>${run.evidence?`<details class="cm-evidence"><summary>查看原始页面记录</summary><div></div></details>`:''}`;
   }
   function bindSnapshot(section,run) {
-    section.querySelectorAll('[data-export]').forEach(b=>b.onclick=()=>downloadRun(run,b.dataset.export));
+    section.querySelectorAll('[data-export]').forEach(b=>b.onclick=()=>downloadRun(run));
     const box=section.querySelector('.cm-search-results'), data=snapshotData(run);
     if(box) {
       const select=box.querySelector('[data-cm-result-page]'), input=box.querySelector('[data-cm-asin]');
@@ -457,6 +516,7 @@ window.competitorsUI = (() => {
         case 'login': await window.processUI.login();break;
         case 'browser-setup': openBrowserSetup();break;
         case 'add': await add();break;
+        case 'preset': await add(true);break;
         case 'cancel': closeModal();break;
         case 'prev': state.offset=Math.max(0,state.offset-100);render();break;
         case 'next': state.offset+=100;render();break;

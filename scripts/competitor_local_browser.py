@@ -1,6 +1,8 @@
 """Use a dedicated visible Chrome/Chromium profile on a monitoring workstation."""
 import argparse
+from copy import deepcopy
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -46,6 +48,75 @@ def write_json(path, data):
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def write_sample(path, proof):
+    """Publish an immutable manifest and its own bounded, checksummed attachments."""
+    manifest = deepcopy(proof)
+    evidence = manifest.setdefault('evidence', {})
+    artifacts = evidence.pop('_artifacts', [])
+    if not isinstance(artifacts, list):
+        raise CommandError('试采附件格式无效，证据未保存。')
+    expected_pages = manifest.get('requested_pages', 17)
+    if type(expected_pages) is not int or not 1 <= expected_pages <= 17:
+        raise CommandError('试采计划页数无效，证据未保存。')
+    directory = path.with_suffix('.assets')
+    prepared, seen = [], set()
+    specifications = {'screenshot': ('image/jpeg', '.jpg', 5 * 1024 * 1024),
+                      'html': ('application/gzip', '.html.gz', 2 * 1024 * 1024)}
+    for artifact in artifacts:
+        if not isinstance(artifact, dict):
+            raise CommandError('试采附件格式无效，证据未保存。')
+        page, kind, content = artifact.get('page'), artifact.get('kind'), artifact.get('content')
+        if type(page) is not int or not 1 <= page <= expected_pages or not isinstance(kind, str) or kind not in specifications:
+            raise CommandError('试采附件页码或类型无效，证据未保存。')
+        mime_type, extension, limit = specifications[kind]
+        if ((page, kind) in seen or artifact.get('mime_type') != mime_type
+                or not isinstance(content, bytes) or not 0 < len(content) <= limit):
+            raise CommandError('试采附件重复、类型不符或超出大小限制，证据未保存。')
+        digest = hashlib.sha256(content).hexdigest()
+        if artifact.get('sha256') != digest:
+            raise CommandError('试采附件的 SHA-256 校验失败，证据未保存。')
+        seen.add((page, kind))
+        filename = f'page-{page:02d}{extension}'
+        metadata = dict(page=page, kind=kind, mime_type=mime_type, sha256=digest,
+                        size_bytes=len(content), file=f'{directory.name}/{filename}')
+        prepared.append((filename, content, metadata))
+    if prepared:
+        evidence['local_artifacts'] = [item[2] for item in prepared]
+    # Validate JSON before writing files; the manifest never includes binary contents.
+    encoded = (json.dumps(manifest, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    path.parent.mkdir(mode=0o700, exist_ok=True, parents=True)
+    if path.parent.is_symlink() or path.exists() or path.is_symlink() or directory.exists() or directory.is_symlink():
+        raise CommandError('该试采证据路径已存在或指向其他目录，未覆盖已有证据。请重新试采。')
+    created, temporary, owned_directory = [], None, False
+    try:
+        if prepared:
+            directory.mkdir(mode=0o700)
+            owned_directory = True
+            for filename, content, _ in prepared:
+                target = directory / filename
+                with target.open('xb') as out:
+                    created.append(target)
+                    out.write(content)
+                    out.flush()
+                    os.fsync(out.fileno())
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+            temporary = Path(out.name)
+            out.write(encoded)
+            out.flush()
+            os.fsync(out.fileno())
+        # Unlike replace(), link() publishes atomically and refuses an existing name.
+        os.link(temporary, path)
+    except Exception:
+        for target in created:
+            target.unlink(missing_ok=True)
+        if owned_directory:
+            directory.rmdir()
+        raise
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def settings_path(market):
@@ -170,7 +241,7 @@ def sample(args):
     now = datetime.now(timezone.utc)
     proof['finished_at'] = now.isoformat()
     path = data_dir() / 'samples' / f"{args.market}-{now:%Y%m%dT%H%M%SZ}-{uuid4().hex[:8]}.json"
-    write_json(path, proof)
+    write_sample(path, proof)
     if proof['status'] == 'failed':
         raise CommandError(f"试采中断，已核验 {proof['evidence']['completed_pages']} 页。{proof['error']}。诊断证据 {path}")
     ending = '已到结果末页' if proof['data'].get('end_reason') == 'end_of_results' else '已达采集深度'
@@ -194,6 +265,7 @@ def serve(configs, stopping):
             with connection() as conn:
                 conn.execute('SELECT max_pages FROM competitor_targets LIMIT 0')
                 conn.execute('SELECT id FROM competitor_runs LIMIT 0')
+                conn.execute('SELECT run_id,page,kind,mime_type,sha256,size_bytes,content FROM competitor_artifacts LIMIT 0')
                 conn.execute('SELECT updated_at FROM competitor_worker_heartbeat LIMIT 0')
         except Exception:
             raise CommandError('无法读取 HOMA 竞品监控数据库。请核对 DATABASE_URL、隧道、账号权限及数据库迁移。') from None

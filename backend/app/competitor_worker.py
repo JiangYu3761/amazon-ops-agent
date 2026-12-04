@@ -105,6 +105,7 @@ def _watched_asins(conn, product_id, market):
 
 def _publish(conn, job, snapshot, error, retryable, retry_after_at):
     from psycopg.types.json import Jsonb
+    from .competitor_artifacts import prepare_artifacts, store_artifacts
 
     target = conn.execute("""SELECT * FROM competitor_targets WHERE id=%s AND lease_token=%s
                              AND lease_expires_at>now() FOR UPDATE""",
@@ -123,12 +124,15 @@ def _publish(conn, job, snapshot, error, retryable, retry_after_at):
     retry_at = retry_after_at if retry_after_at and retry_after_at > next_due else None
     attempt_for_next = 0
     if subscriptions:
+        evidence, artifacts = prepare_artifacts(snapshot.get('evidence'),
+                                               expected_pages=job['max_pages'], failed=bool(error))
         run = conn.execute("""
             INSERT INTO competitor_runs(target_id,scheduled_at,attempt,status,error,data,evidence)
             VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING id,observed_at""",
             (job['id'], due, attempt, 'failed' if error else 'success', error,
              None if error else Jsonb(snapshot['data']),
-             Jsonb(snapshot['evidence']) if snapshot else None)).fetchone()
+             Jsonb(evidence))).fetchone()
+        store_artifacts(conn, run['id'], artifacts)
         if retryable and attempt <= 2:
             retry = run['observed_at'] + timedelta(minutes=5 if attempt == 1 else 15)
             if retry_after_at is not None:
@@ -144,8 +148,10 @@ def _publish(conn, job, snapshot, error, retryable, retry_after_at):
                     JOIN competitor_subscription_runs sr ON r.id=sr.run_id
                     WHERE sr.subscription_id=%s AND r.target_id=%s AND r.status='success'
                       AND COALESCE(r.evidence->>'collection_source','server')=%s
+                      AND (r.evidence->'verification'->>'status'='passed') IS NOT DISTINCT FROM %s
                     ORDER BY r.observed_at DESC LIMIT 1""",
-                    (sid, job['id'], snapshot['evidence']['collection_source'])).fetchone()
+                    (sid, job['id'], evidence['collection_source'],
+                     True if (evidence.get('verification') or {}).get('status') == 'passed' else None)).fetchone()
             conn.execute("INSERT INTO competitor_subscription_runs(subscription_id,run_id) VALUES(%s,%s)",
                          (sid, run['id']))
             if previous:
@@ -184,6 +190,12 @@ def execute_target(job, collector=None, *, source='server'):
             logger.warning('Competitor collection failed (%s)', type(exc).__name__)
     snapshot = dict(snapshot or {})
     snapshot['evidence'] = {**(snapshot.get('evidence') or {}), 'collection_source': source}
+    from .competitor_artifacts import ArtifactValidationError, invalid_evidence, prepare_artifacts
+    try:
+        prepare_artifacts(snapshot['evidence'], expected_pages=job['max_pages'], failed=bool(error))
+    except ArtifactValidationError as exc:
+        error, retryable, retry_after_at = str(exc), False, None
+        snapshot['evidence'] = invalid_evidence(snapshot['evidence'], error, expected_pages=job['max_pages'])
     with connection() as conn:
         return _publish(conn, job, snapshot, error, retryable, retry_after_at)
 

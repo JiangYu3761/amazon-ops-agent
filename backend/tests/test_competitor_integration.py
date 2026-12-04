@@ -17,9 +17,16 @@ def fixture_search_snapshot(marketplace, kind, keyword, postal_code, max_pages, 
 
     page = Mock()
     page.locator.return_value.inner_text.return_value = 'New York 10001'
+    page.screenshot.return_value = b'\xff\xd8controlled-fixture-jpeg\xff\xd9'
+    page.evaluate.side_effect = lambda script: {
+        'keyword': keyword, 'location_label': 'New York 10001',
+        'selected_page': parse_qs(urlsplit(page.url).query)['page'][0],
+        'result_summary': None, 'corrections': [],
+    }
 
     def open_page(_, url, host):
         page.url = url
+        return 200
 
     def markup():
         number = int(parse_qs(urlsplit(page.url).query)['page'][0])
