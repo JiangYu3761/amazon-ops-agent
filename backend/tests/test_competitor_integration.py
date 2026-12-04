@@ -250,17 +250,22 @@ class CompetitorIntegrationTests(unittest.TestCase):
                          (self.keyword,))
 
         def snapshot(asin):
-            return {'data': {'pages': 1, 'results': [{'asin': asin, 'page': 1, 'position': 1,
-                                'organic_rank': 1, 'sponsored_rank': None}]}, 'evidence': {'pages': [1]}}
+            # Legacy observations still use page objects, without new verification metadata.
+            return {'data': {'pages': 1, 'requested_pages': 3, 'end_reason': 'end_of_results',
+                             'results': [{'asin': asin, 'page': 1, 'position': 1,
+                                          'organic_rank': 1, 'sponsored_rank': None}]},
+                    'evidence': {'pages': [{'page': 1, 'has_next': False}]}}
 
         first = claim_target()
         self.assertLess(first['claimed_at'] - first['next_due_at'], CADENCE)
         self.assertTrue(execute_target(first, collector=Mock(return_value=snapshot(self.asin))))
         self.assertIsNone(claim_target())
         self.assertEqual(self.dashboard(0)['total_runs'], 1)
+        self.assertEqual(self.dashboard(0)['runs'][0]['status'], 'success')
         with self.db() as conn:
             conn.execute("UPDATE competitor_targets SET next_due_at=now() WHERE id=%s", (first['id'],))
         self.assertTrue(execute_target(claim_target(), collector=Mock(return_value=snapshot('B0TEST0001'))))
+        self.assertEqual(self.dashboard(0)['runs'][0]['status'], 'success')
         mine = self.dashboard(0)['changes']
         other = self.dashboard(1)['changes']
         self.assertEqual({c['field'] for c in mine}, {'organic_first_page', 'watched_rank'})
